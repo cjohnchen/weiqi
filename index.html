@@ -93,19 +93,22 @@
             <button id="btn-pass" class="btn">停一手</button>
             <button id="btn-ai" class="btn accent">AI 应手</button>
             <button id="btn-hint" class="btn accent">提示</button>
-            <button id="btn-review" class="btn">胜率复盘</button>
+            <button id="btn-review" class="btn" title="逐手 30v 快速分析，出胜率曲线与问题手热力图">热力图 30v</button>
           </div>
           <div class="group">
             <label class="chk"><input id="chk-auto" type="checkbox"> 玩家落子后 AI 自动应手</label>
             <label class="chk"><input id="chk-playwhite" type="checkbox"> 我执白（AI 执黑先下）</label>
           </div>
-          <p class="tip">提示 / 胜率复盘的详细结果见「棋谱」页顶部「分析」区。</p>
+          <p class="tip">提示 / 热力图复盘的详细结果见「棋谱」页顶部「分析」区。翻手只分析当前一手（按「每手访问」，默认 500v），不会再自动跑整局；整局 1000v「全局研究」只在点棋谱页顶部按钮时执行。</p>
         </div>
 
         <!-- 棋谱 -->
         <div class="tab-page" id="tab-kifu">
           <div id="analysis-box" class="analysis-box">
-            <div class="analysis-title">分析（复盘 / 提示结果）</div>
+            <div class="analysis-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <span>分析（复盘 / 提示结果）</span>
+              <button id="btn-deep" class="link" title="整局逐手 1000v 深度研究，耗时较长，仅点击后执行">全局研究 1000v</button>
+            </div>
             <div id="analysis-text">载入棋谱后，翻手会自动分析当前局面；候选点标在棋盘上（中文一~五），点候选点或下方候选行看后续下法。</div>
             <div id="cand-list" class="cand-list"></div>
             <div id="var-box" class="var-box" style="display:none">

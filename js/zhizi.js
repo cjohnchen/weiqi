@@ -59,7 +59,9 @@
     mock: localStorage.getItem(LS.mock) === '1',
     level: parseInt(localStorage.getItem(LS.level) || '6', 10),
     socket: null, ready: false, generation: 0,
-    lines: [], stderr: '', rawLog: [], lastError: '', queue: Promise.resolve()
+    lines: [], stderr: '', rawLog: [], lastError: '', queue: Promise.resolve(),
+    sentGtp: 0, recvGtp: 0, gtpErr: '', gtpErrCount: 0, // GTP 命令/响应计数：批量命令按序对账
+    board: null // 引擎当前盘面 {key,moves}：翻手只补/撤差异手，不再重摆整盘
   };
 
   // 一次性迁移：v1.3 曾把默认误设为 28bnbt + CUDA（我的错误文案引导），v1.4 恢复 Next 官方默认。
@@ -189,7 +191,14 @@
     while ((nl = stdoutBuf.indexOf('\n')) >= 0 && guard++ < 5000) {
       var line = stdoutBuf.slice(0, nl).replace(/\r$/, '');
       stdoutBuf = stdoutBuf.slice(nl + 1);
-      if (line !== '') { S.lines.push(line); S.rawLog.push(line); }
+      if (line !== '') {
+        S.lines.push(line); S.rawLog.push(line);
+        var h = line.charAt(0);
+        if (h === '=' || h === '?') {
+          S.recvGtp++;
+          if (h === '?') { S.gtpErr = line.slice(1).trim(); S.gtpErrCount++; }
+        }
+      }
     }
     if (S.lines.length > 4000) S.lines.splice(0, S.lines.length - 2000);
     if (S.rawLog.length > 120) S.rawLog.splice(0, S.rawLog.length - 80);
@@ -198,6 +207,7 @@
     S.ready = false; S.generation++;
     try { if (S.socket) S.socket.disconnect(); } catch (e) {}
     S.socket = null; S.lines = [];
+    S.sentGtp = 0; S.recvGtp = 0; S.gtpErr = ''; S.gtpErrCount = 0; S.board = null;
   }
   function connect() {
     if (S.socket && S.ready) return Promise.resolve();
@@ -215,52 +225,87 @@
         var settled = false;
         sock.on('stdout', onStdout);
         sock.on('stderr', function (d) { S.stderr = (S.stderr + toStr(d)).slice(-4000); });
-        sock.on('ready', function () { if (settled) return; settled = true; S.ready = true; S.generation = gen; resolve(); });
+        sock.on('ready', function () {
+          if (settled) return; settled = true; S.ready = true; S.generation = gen;
+          S.sentGtp = 0; S.recvGtp = 0; S.gtpErr = ''; S.gtpErrCount = 0; S.board = null;
+          resolve();
+        });
         sock.on('connect_error', function (e) { if (settled) return; settled = true; reject(new Error('连接智子云失败：' + ((e && e.message) || e))); });
         sock.on('disconnect', function () { S.ready = false; });
       });
     });
   }
-  function waitGtp(startIdx, timeout) {
+  // 批量发 GTP 命令：整盘摆子合并成一次 stdin，只等一次网络往返。
+  // 以前逐条 play 串行等待，每条都要一个云端 RTT（实测约 300ms），几十手就要十几秒，
+  // 这是"翻一手候选点很慢"的主因。现在按命令/响应计数对账：普通命令 1 条回 1 个 '='/'?'，
+  // kata-analyze 连续分析在 stop 后回 1 个结束 '='。
+  function emitBatch(cmds, timeout) {
+    if (!cmds || !cmds.length) return Promise.resolve(false);
+    if (!S.socket) return Promise.reject(new Error('智子连接已断开'));
+    var errBefore = S.gtpErrCount;
+    S.sentGtp += cmds.length;
+    S.socket.emit('stdin', cmds.join('\n') + '\n');
     var deadline = Date.now() + (timeout || 15000);
     return new Promise(function (resolve, reject) {
       (function tick() {
-        for (var i = startIdx; i < S.lines.length; i++) {
-          var c = S.lines[i].charAt(0);
-          if (c === '=' || c === '?') {
-            var payload = S.lines[i].slice(1).trim();
-            return (c === '?') ? reject(new Error('GTP 错误：' + payload)) : resolve(payload);
-          }
+        if (S.recvGtp >= S.sentGtp) {
+          var hadErr = S.gtpErrCount > errBefore;
+          if (hadErr) S.lastError = 'GTP 错误：' + S.gtpErr;
+          return resolve(hadErr);
         }
-        if (Date.now() > deadline) return reject(new Error('GTP 响应超时'));
-        setTimeout(tick, 40);
+        if (Date.now() > deadline) {
+          S.lastError = 'GTP 响应超时';
+          return reject(new Error('GTP 响应超时'));
+        }
+        setTimeout(tick, 15);
       })();
     });
   }
-  function sendGtp(cmd, timeout) {
-    var start = S.lines.length;
-    S.socket.emit('stdin', cmd.replace(/\n*$/, '') + '\n');
-    return waitGtp(start, timeout);
+  // 连续分析：发出后持续吐 info，收到 stop 才回一个结束 '='
+  function emitAnalysis(cmd) {
+    S.sentGtp += 1;
+    S.socket.emit('stdin', cmd + '\n');
+  }
+  function emitStop() {
+    try { S.socket.emit('stdin', 'stop\n'); } catch (e) {}
   }
   function syncBoard(ctx) {
-    var size = ctx.size || 19, komi = ctx.komi != null ? ctx.komi : 7.5, rules = ctx.rules || 'Chinese';
-    var cmds = ['boardsize ' + size,
-      'kata-set-rules ' + (/japanese/i.test(rules) ? 'japanese' : 'chinese'),
-      'komi ' + komi, 'clear_board'];
+    var size = ctx.size || 19, komi = ctx.komi != null ? ctx.komi : 7.5;
+    var rules = /japanese/i.test(ctx.rules || 'Chinese') ? 'japanese' : 'chinese';
+    var key = size + '|' + komi + '|' + rules;
+    var target = [];
     (ctx.moves || []).forEach(function (m) {
-      var g = gtpOf(m.x, m.y, size);
-      if (g !== 'pass') cmds.push('play ' + (m.color === 2 ? 'W' : 'B') + ' ' + g);
+      if (m.x < 0 || m.y < 0) return;
+      target.push({ x: m.x, y: m.y, color: m.color === 2 ? 2 : 1 });
     });
-    var chain = Promise.resolve();
-    cmds.forEach(function (cmd) {
-      chain = chain.then(function () {
-        return sendGtp(cmd, 15000).catch(function (err) {
-          // 部分引擎可能不支持 kata-set-rules，记入诊断但继续摆盘，不让整局失败
-          S.lastError = String(err.message || err);
-        });
-      });
+    var cur = (S.board && S.board.key === key) ? S.board.moves : null;
+    var cmds = [];
+    if (!cur) {
+      // 新会话/换盘：清盘一次，整盘手序合成一条 stdin 批量发送
+      cmds.push('boardsize ' + size);
+      cmds.push('kata-set-rules ' + rules);
+      cmds.push('komi ' + komi);
+      cmds.push('clear_board');
+      target.forEach(function (m) { cmds.push('play ' + (m.color === 2 ? 'W' : 'B') + ' ' + gtpOf(m.x, m.y, size)); });
+    } else {
+      // 同一盘翻手：只补/撤差异手数（下一手=1 条 play，上一手=1 条 undo）
+      var common = 0;
+      while (common < cur.length && common < target.length &&
+        cur[common].x === target[common].x && cur[common].y === target[common].y && cur[common].color === target[common].color) common++;
+      for (var u = cur.length - common; u > 0; u--) cmds.push('undo');
+      for (var k = common; k < target.length; k++) {
+        cmds.push('play ' + (target[k].color === 2 ? 'W' : 'B') + ' ' + gtpOf(target[k].x, target[k].y, size));
+      }
+    }
+    S.board = { key: key, moves: target };
+    if (!cmds.length) return Promise.resolve();
+    return emitBatch(cmds, 15000).then(function (hadErr) {
+      // 增量同步被引擎拒绝（如 undo 越界）就标记下次整盘重摆，避免盘面错位
+      if (hadErr && cur) S.board = null;
+    }, function (err) {
+      S.board = null;
+      throw err;
     });
-    return chain;
   }
   var SCALAR_KEYS = { move: 1, visits: 1, edgeVisits: 1, utility: 1, winrate: 1,
     scoreMean: 1, scoreStdev: 1, scoreLead: 1, scoreSelfplay: 1, prior: 1, lcb: 1,
@@ -295,31 +340,36 @@
     return out;
   }
   function analyze(ctx) {
-    var start = S.lines.length, size = ctx.size || 19;
+    var size = ctx.size || 19;
     var color = ctx.color === 2 ? 'W' : 'B';
     var target = ctx.maxVisits || levelToVisits(ctx.level || S.level);
     var waitMs = ctx.waitMs || 12000;
     S.lastError = '';
-    S.socket.emit('stdin', 'kata-analyze ' + color + ' 50\n');
-    var best = {}, deadline = Date.now() + waitMs;
+    if (!S.socket) return Promise.resolve({ ok: false, candidates: [], error: '未连接智子云' });
+    var scanIdx = S.lines.length;
+    var best = {}, maxV = 0, deadline = Date.now() + waitMs;
+    emitAnalysis('kata-analyze ' + color + ' 10'); // 10cs=100ms 报告一次（原来 50=500ms，太钝）
     return new Promise(function (resolve) {
       (function tick() {
-        // 先扫一遍新行：收集 info 候选，同时捕捉 GTP '?' 错误
-        for (var i = start; i < S.lines.length; i++) {
+        // 只扫新增行：收集 info 候选，同时捕捉 GTP '?' 错误
+        for (var i = scanIdx; i < S.lines.length; i++) {
           var line = S.lines[i], h = line.charAt(0);
           if (h === '?') { S.lastError = 'GTP 错误：' + line.slice(1).trim(); continue; }
           if (line.indexOf('info ') < 0) continue;
           var infs = parseInfoLine(line, size);
           for (var q = 0; q < infs.length; q++) {
             var inf = infs[q];
-            if (inf.x >= 0) best[inf.move] = inf;
+            if (inf.x >= 0) {
+              best[inf.move] = inf;
+              if ((inf.visits || 0) > maxV) maxV = inf.visits || 0;
+            }
           }
         }
-        var arr = Object.keys(best).map(function (k) { return best[k]; });
-        var maxV = arr.reduce(function (m, x) { return Math.max(m, x.visits || 0); }, 0);
+        scanIdx = S.lines.length;
         var done = (maxV >= target || Date.now() > deadline);
-        if (!done) { setTimeout(tick, 120); return; }
-        try { S.socket.emit('stdin', 'stop\n'); } catch (e) {}
+        if (!done) { setTimeout(tick, 50); return; }
+        emitStop();
+        var arr = Object.keys(best).map(function (k) { return best[k]; });
         arr.sort(function (a, b) { return (a.order - b.order) || (b.visits - a.visits); });
         if (!arr.length) {
           var detail = S.lastError || (S.stderr ? ('引擎输出：' + S.stderr.slice(-160)) : '');

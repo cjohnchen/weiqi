@@ -369,7 +369,7 @@
 
   function setBusy(v, label) {
     busy = v;
-    ['btn-ai', 'btn-hint', 'btn-review'].forEach(function (id) { $(id).disabled = v; });
+    ['btn-ai', 'btn-hint', 'btn-review', 'btn-deep'].forEach(function (id) { if ($(id)) $(id).disabled = v; });
     if (v) toast(label || '分析中…', 60000);
   }
 
@@ -532,16 +532,21 @@
     if ($('var-box')) $('var-box').style.display = 'none';
   }
 
-  function review() {
+  // deep=false：热力图复盘，每手 30v 快速出圈；deep=true：全局研究，每手 1000v 深度分析（仅手动按钮触发）
+  function review(deep) {
     if (busy) return;
     if (!engine.moves.length) { toast('还没有可复盘的棋谱'); return; }
     var seq = engine.moves.filter(function (m) { return !m.pass; });
     if (!seq.length) { toast('还没有可复盘的着法'); return; }
+    var deepStudy = !!deep;
+    var perVisits = deepStudy ? 1000 : 30;
+    var perWait = deepStudy ? 60000 : 3500;
+    var modeLabel = deepStudy ? '全局研究' : '热力图复盘';
     // 复盘必须在实时模式（完整 engine）上逐手推进，先归位
     if (viewIdx >= 0) gotoMove(-1);
     switchTab('kifu'); // 分析结果 / 问题手列表都在棋谱页顶部，切过去才看得到
-    setBusy(true, '逐手分析中（每手 1000 次访问，较慢，热力图边算边出）…');
     var n = Math.min(seq.length, 60); // 限制手数避免过长与过度扣费
+    setBusy(true, modeLabel + '进行中（每手 ' + perVisits + ' 次访问），共 ' + n + ' 手…');
     var wrs = [], lossList = [], chain = Promise.resolve(), prevBlack = 0.5, failed = 0, done = 0;
     // 边算边画：每分析完一手就把当前热力/曲线/列表刷出来，不用等整局跑完
     function paintLive(finished) {
@@ -554,8 +559,8 @@
       $('heat-legend').style.display = badMoves.length ? '' : 'none';
       $('badmove-wrap').style.display = badMoves.length ? '' : 'none';
       var head = finished
-        ? '复盘完成（每手 1000 次访问）：成功分析 ' + vals.length + ' 手' + (failed ? '，' + failed + ' 手无数据' : '') + '。'
-        : '复盘进行中 ' + done + '/' + n + ' 手（热力图与列表实时更新中）…';
+        ? modeLabel + '完成（每手 ' + perVisits + ' 次访问）：成功分析 ' + vals.length + ' 手' + (failed ? '，' + failed + ' 手无数据' : '') + '。'
+        : modeLabel + '进行中 ' + done + '/' + n + ' 手（热力图与列表实时更新中）…';
       $('analysis-text').textContent = head + '\n' +
         '棋盘红/橙圈与下方列表为问题手（越靠前越严重）。点棋盘上的问题手圈或列表项，跳到该手之前并自动分析更好下法。\n' +
         '共标记 ' + badMoves.length + ' 处待改进。';
@@ -568,7 +573,7 @@
           var color = mover.color === 1 ? 2 : 1;      // 下一手行棋方
           return Zhizi.analyze({
             size: size, komi: komi, rules: 'Chinese', moves: sub, color: color,
-            level: 3, maxVisits: 1000, waitMs: 60000
+            level: 3, maxVisits: perVisits, waitMs: perWait
           }).then(function (res) {
             done++;
             if (!res.ok || !res.candidates || !res.candidates.length) { failed++; paintLive(false); return; }
@@ -590,7 +595,7 @@
     chain.then(function () {
       paintLive(true);
       Viz.candidates($('cand-list'), null, size);
-      toast('复盘完成：标记 ' + badMoves.length + ' 处问题手');
+      toast(modeLabel + '完成：标记 ' + badMoves.length + ' 处问题手');
     }).catch(function (e) {
       $('analysis-text').textContent = '复盘失败：' + e.message;
       toast('复盘失败：' + e.message, 4000);
@@ -652,7 +657,8 @@
   });
   bind('btn-ai', function () { aiMove(); });
   bind('btn-hint', function () { hint(); });
-  bind('btn-review', function () { review(); });
+  bind('btn-review', function () { review(false); });
+  bind('btn-deep', function () { review(true); });
   // 棋谱导航
   bind('nav-first', function () { gotoMove(0); });
   bind('nav-prev', function () { gotoMove((viewIdx < 0 ? allMoves.length : viewIdx) - 1); });

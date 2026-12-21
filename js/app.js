@@ -85,6 +85,54 @@
     return b;
   }
 
+  // 木纹棋盘背景（榧木渐变 + 波浪木纹 + 网格 + 星位 + 暗角），离屏缓存，仅在尺寸/路数变化时重建
+  var _bgCache = null;
+  function boardBackground(W, n, pad, step) {
+    if (_bgCache && _bgCache.w === W && _bgCache.n === n) return _bgCache.c;
+    var c = document.createElement('canvas'); c.width = W; c.height = W;
+    var g = c.getContext('2d');
+    var base = g.createLinearGradient(0, 0, W * .35, W);
+    base.addColorStop(0, '#eac791'); base.addColorStop(.48, '#d9a963'); base.addColorStop(1, '#c5914c');
+    g.fillStyle = base; g.fillRect(0, 0, W, W);
+    // 深浅横向木纹，带轻微正弦弯曲，避免机械直线
+    g.lineWidth = Math.max(1, W / 900);
+    for (var k = 0; k < 48; k++) {
+      var yy = (k + .5) * W / 48;
+      var amp = (W / 560) * (1.5 + (k % 5));
+      g.strokeStyle = 'rgba(118,70,24,' + (k % 3 === 0 ? .11 : .055) + ')';
+      g.beginPath();
+      for (var xx = 0; xx <= W + 1; xx += W / 26) {
+        var wy = yy + Math.sin(xx / W * Math.PI * (2 + k % 3) + k) * amp;
+        if (xx === 0) g.moveTo(xx, wy); else g.lineTo(xx, wy);
+      }
+      g.stroke();
+    }
+    // 亮纹
+    g.strokeStyle = 'rgba(255,242,214,.10)'; g.lineWidth = Math.max(1, W / 1100);
+    for (var k2 = 0; k2 < 20; k2++) {
+      var y2 = (k2 + .3) * W / 20;
+      g.beginPath(); g.moveTo(0, y2); g.lineTo(W, y2 + (k2 % 2 ? 2 : -2)); g.stroke();
+    }
+    // 网格
+    g.strokeStyle = '#4a3418'; g.lineWidth = Math.max(1, W / 560);
+    for (var i = 0; i < n; i++) {
+      g.beginPath(); g.moveTo(pad, pad + i * step); g.lineTo(pad + (n - 1) * step, pad + i * step); g.stroke();
+      g.beginPath(); g.moveTo(pad + i * step, pad); g.lineTo(pad + i * step, pad + (n - 1) * step); g.stroke();
+    }
+    // 星位
+    var stars = n === 19 ? [[3,3],[9,3],[15,3],[3,9],[9,9],[15,9],[3,15],[9,15],[15,15]]
+      : n === 13 ? [[3,3],[6,3],[9,3],[3,6],[6,6],[9,6],[3,9],[6,9],[9,9]]
+      : [[2,2],[4,2],[6,2],[2,4],[4,4],[6,4],[2,6],[4,6],[6,6]];
+    g.fillStyle = '#3a2c18';
+    stars.forEach(function (st) { g.beginPath(); g.arc(pad + st[0] * step, pad + st[1] * step, Math.max(2, step * 0.1), 0, 7); g.fill(); });
+    // 四角暗角，木板的厚重感
+    var vig = g.createRadialGradient(W / 2, W / 2, W * .32, W / 2, W / 2, W * .74);
+    vig.addColorStop(0, 'rgba(0,0,0,0)'); vig.addColorStop(1, 'rgba(70,38,4,.16)');
+    g.fillStyle = vig; g.fillRect(0, 0, W, W);
+    _bgCache = { w: W, n: n, c: c };
+    return c;
+  }
+
   function draw() {
     var W = canvas.width, n = size;
     var pad = W * 0.055;
@@ -92,40 +140,59 @@
     var R = Math.max(4, step * 0.46);
     var vb = viewBoard();
     ctx.clearRect(0, 0, W, W);
-    // 木纹底
-    ctx.fillStyle = '#dcb678'; ctx.fillRect(0, 0, W, W);
-    ctx.strokeStyle = 'rgba(90,60,20,.06)';
-    for (var g = 0; g < W; g += 6) { ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(W, g); ctx.stroke(); }
-    // 网格
-    ctx.strokeStyle = '#3a2c18'; ctx.lineWidth = Math.max(1, W / 560);
-    for (var i = 0; i < n; i++) {
-      ctx.beginPath(); ctx.moveTo(pad, pad + i * step); ctx.lineTo(pad + (n - 1) * step, pad + i * step); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(pad + i * step, pad); ctx.lineTo(pad + i * step, pad + (n - 1) * step); ctx.stroke();
-    }
-    // 星位
-    var stars = n === 19 ? [[3,3],[9,3],[15,3],[3,9],[9,9],[15,9],[3,15],[9,15],[15,15]]
-      : n === 13 ? [[3,3],[6,3],[9,3],[3,6],[6,6],[9,6],[3,9],[6,9],[9,9]]
-      : [[2,2],[4,2],[6,2],[2,4],[4,4],[6,4],[2,6],[4,6],[6,6]];
-    ctx.fillStyle = '#3a2c18';
-    stars.forEach(function (s) { ctx.beginPath(); ctx.arc(pad + s[0] * step, pad + s[1] * step, Math.max(2, step * 0.1), 0, 7); ctx.fill(); });
+    // 木纹棋盘底（含网格、星位、暗角）离屏缓存：尺寸不变时复用，持续研究高频重绘不掉帧
+    ctx.drawImage(boardBackground(W, n, pad, step), 0, 0);
 
-    // 最后一手标记
-    var last = vb.moves[vb.moves.length - 1];
-    if (last && !last.pass) {
-      ctx.strokeStyle = 'rgba(220,60,60,.85)'; ctx.lineWidth = Math.max(1.5, W / 300);
-      ctx.beginPath(); ctx.arc(pad + last.x * step, pad + last.y * step, R * 0.55, 0, 7); ctx.stroke();
-    }
-    // 棋子
+    // 棋子：立体云子质感（投影 + 釉面主体 + 底部反光 + 左上高光 + 边缘暗环）
     for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) {
       var v = vb.get(x, y);
       if (!v) continue;
       var cx = pad + x * step, cy = pad + y * step;
-      var grad = ctx.createRadialGradient(cx - R * .3, cy - R * .3, R * .1, cx, cy, R);
-      if (v === 1) { grad.addColorStop(0, '#5a5a5a'); grad.addColorStop(1, '#0d0d0d'); }
-      else { grad.addColorStop(0, '#fff'); grad.addColorStop(1, '#d8d8d8'); }
+      var sh = R * 0.11;
+      // 落在木纹上的柔和投影
+      ctx.fillStyle = 'rgba(45,24,4,.30)';
+      ctx.beginPath(); ctx.arc(cx + sh, cy + sh, R * 0.98, 0, 7); ctx.fill();
+      // 主体：偏左上的高光 → 边缘渐暗，黑子带冷灰泽、白子带象牙暖色
+      var grad = ctx.createRadialGradient(cx - R * .32, cy - R * .36, R * .06, cx + R * .07, cy + R * .09, R * 1.08);
+      if (v === 1) {
+        grad.addColorStop(0, '#73777b'); grad.addColorStop(.26, '#32363a');
+        grad.addColorStop(.70, '#121517'); grad.addColorStop(1, '#050607');
+      } else {
+        grad.addColorStop(0, '#ffffff'); grad.addColorStop(.34, '#f7f4ec');
+        grad.addColorStop(.74, '#dfd9ca'); grad.addColorStop(1, '#b6ae9c');
+      }
       ctx.fillStyle = grad;
       ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill();
-      ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 1; ctx.stroke();
+      // 底部环境反光（云子釉面的通透感）
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, R * .95, 0, 7); ctx.clip();
+      var under = ctx.createLinearGradient(cx, cy + R * .15, cx, cy + R);
+      under.addColorStop(0, 'rgba(0,0,0,0)');
+      under.addColorStop(1, v === 1 ? 'rgba(150,165,190,.30)' : 'rgba(150,135,105,.28)');
+      ctx.fillStyle = under; ctx.fillRect(cx - R, cy, R * 2, R);
+      ctx.restore();
+      // 边缘暗环
+      ctx.strokeStyle = v === 1 ? 'rgba(0,0,0,.55)' : 'rgba(96,84,62,.42)';
+      ctx.lineWidth = Math.max(1, R * .06);
+      ctx.beginPath(); ctx.arc(cx, cy, R * .97, 0, 7); ctx.stroke();
+      // 左上高光点
+      ctx.save();
+      ctx.translate(cx - R * .33, cy - R * .40); ctx.rotate(-Math.PI / 6);
+      var hg = ctx.createRadialGradient(0, 0, 0, 0, 0, R * .44);
+      hg.addColorStop(0, v === 1 ? 'rgba(255,255,255,.45)' : 'rgba(255,255,255,.95)');
+      hg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = hg;
+      ctx.beginPath(); ctx.ellipse(0, 0, R * .44, R * .26, 0, 0, 7); ctx.fill();
+      ctx.restore();
+    }
+    // 最后一手标记：画在棋子之上，白衬 + 红环，黑白子上都清晰
+    var last = vb.moves[vb.moves.length - 1];
+    if (last && !last.pass) {
+      var lx = pad + last.x * step, ly = pad + last.y * step;
+      ctx.strokeStyle = 'rgba(255,255,255,.80)'; ctx.lineWidth = Math.max(2.5, W / 210);
+      ctx.beginPath(); ctx.arc(lx, ly, R * .58, 0, 7); ctx.stroke();
+      ctx.strokeStyle = '#d8302e'; ctx.lineWidth = Math.max(1.6, W / 300);
+      ctx.beginPath(); ctx.arc(lx, ly, R * .58, 0, 7); ctx.stroke();
     }
     // 候选点标记：与好学堂一致，棋盘上带中文序号的可选候选点（只要前五位）
     var drawN = Math.min(showHints.length, 5);

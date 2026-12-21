@@ -18,24 +18,22 @@
     'vip-share': 'VIP 共享（需 VIP 权益）', '1x': '独享 1x（约 0.8 元/小时）',
     '3x': '独享 3x', '6x': '独享 6x', '12x': '独享 12x', '24x': '独享 24x'
   };
-  // 权威参数：逐字对齐 wimi321/lizzieyzy-next 的 RemoteComputeConfig.DEFAULT_ZHIZI_ARGS：
-  //   VIP_ZHIZI_ARGS = --platform all --engine-type go --gpu-type vip-share --kata-name katago-TENSORRT --kata-weight 10b512t
-  //   1x 档          = --platform all --engine-type go --gpu-type 1x  --kata-name katago-TENSORRT --kata-weight 10b512t
-  // ZhiziEngineCatalog.DEFAULT_WEIGHT = 10b512t。10b512t 是云端官方默认权重，完全支持；
-  // 上一版误按 kinfkong/zhizi-open-api 改成 28bnbt 是错的，本版改回。
+  // 权威参数格式：逐字对齐 wimi321/lizzieyzy-next 的 RemoteComputeConfig / ZhiziEngineCatalog。
+  // 当前默认（用户指定）：模型 11B 768t（11b768t） + 引擎后端 CUDA（katago-CUDA） + 档位 1x。
+  //   args = --platform all --engine-type go --gpu-type 1x --kata-name katago-CUDA --kata-weight 11b768t
   var WEIGHTS = {
-    '10b512t': '10B 512t · v1.17（官方默认，推荐）',
+    '11b768t': '11B 768t · v1.17（默认 · 旗舰）',
+    '10b512t': '10B 512t · v1.17（均衡）',
     '10b384t': '10B 384t · v1.17（轻量）',
-    '11b768t': '11B 768t · v1.17（旗舰）',
     '20b': '20B（让子常用）',
     '28bnbt': '28B NBT（旧权重）', '18bnbt': '18B NBT（旧权重）', 'fdx': 'FDX · 40B NBT（旧权重）'
   };
-  var BACKENDS = { 'katago-TENSORRT': 'TensorRT（官方默认）', 'katago-CUDA': 'CUDA（快速启动）' };
+  var BACKENDS = { 'katago-CUDA': 'CUDA（默认 · 快速启动）', 'katago-TENSORRT': 'TensorRT（官方兼容）' };
   function buildArgs(gpu, model, backend) {
     return '--platform all --engine-type go --gpu-type ' + (gpu || '1x') +
-      ' --kata-name ' + (backend || 'katago-TENSORRT') + ' --kata-weight ' + (model || '10b512t');
+      ' --kata-name ' + (backend || 'katago-CUDA') + ' --kata-weight ' + (model || '11b768t');
   }
-  var DEFAULT_ARGS = buildArgs('1x', '10b512t', 'katago-TENSORRT');
+  var DEFAULT_ARGS = buildArgs('1x', '11b768t', 'katago-CUDA');
   var LETTERS = 'ABCDEFGHJKLMNOPQRSTUVWXYZ'; // 跳过 I
   var LS = {
     token: 'wz_zz_token', args: 'wz_zz_args', mock: 'wz_zz_mock', level: 'wz_zz_level',
@@ -47,8 +45,8 @@
   var S = {
     token: localStorage.getItem(LS.token) || '',
     gpu: localStorage.getItem(LS.gpu) || '1x',
-    model: localStorage.getItem(LS.model) || '10b512t',
-    backend: localStorage.getItem(LS.backend) || 'katago-TENSORRT',
+    model: localStorage.getItem(LS.model) || '11b768t',
+    backend: localStorage.getItem(LS.backend) || 'katago-CUDA',
     provider: localStorage.getItem(LS.provider) || 'zhizi', // zhizi | custom
     customWs: localStorage.getItem(LS.customWs) || '',
     remember: localStorage.getItem(LS.remember) !== '0', // 默认记住登录（token 存本机），与自动登录配套
@@ -64,22 +62,34 @@
     board: null // 引擎当前盘面 {key,moves}：翻手只补/撤差异手，不再重摆整盘
   };
 
-  // 一次性迁移：v1.3 曾把默认误设为 28bnbt + CUDA（我的错误文案引导），v1.4 恢复 Next 官方默认。
-  // 仅首次执行，之后完全尊重用户自选。
-  (function migrateFromV13() {
-    var KEY = 'wz_migrated_v14';
+  // 默认值迁移（各只执行一次，之后完全尊重用户自选）：
+  //  - v1.4：v1.3 曾把默认误设为 28bnbt + CUDA，迁回当时的默认 10b512t + TensorRT。
+  //  - 本版：默认改为 11B 768t + CUDA；仍停留在旧默认组合（且未手改高级参数）的用户一次性迁到新默认。
+  (function migrateDefaults() {
     try {
-      if (localStorage.getItem(KEY) === '1') return;
-      var changed = false;
-      if (S.model === '28bnbt') { S.model = '10b512t'; changed = true; }
-      if (S.backend === 'katago-CUDA') { S.backend = 'katago-TENSORRT'; changed = true; }
-      if (changed) {
-        localStorage.setItem(LS.model, S.model);
-        localStorage.setItem(LS.backend, S.backend);
-        localStorage.setItem(LS.args, buildArgs(S.gpu, S.model, S.backend));
-        S.args = localStorage.getItem(LS.args);
+      var K14 = 'wz_migrated_v14';
+      if (localStorage.getItem(K14) !== '1') {
+        if (S.model === '28bnbt') {
+          S.model = '10b512t'; S.backend = 'katago-TENSORRT';
+          localStorage.setItem(LS.model, S.model);
+          localStorage.setItem(LS.backend, S.backend);
+          localStorage.setItem(LS.args, buildArgs(S.gpu, S.model, S.backend));
+          S.args = localStorage.getItem(LS.args);
+        }
+        localStorage.setItem(K14, '1');
       }
-      localStorage.setItem(KEY, '1');
+      var K19 = 'wz_migrated_v19';
+      if (localStorage.getItem(K19) !== '1') {
+        var oldDefaultArgs = buildArgs(S.gpu, '10b512t', 'katago-TENSORRT');
+        if (S.model === '10b512t' && S.backend === 'katago-TENSORRT' && S.args === oldDefaultArgs) {
+          S.model = '11b768t'; S.backend = 'katago-CUDA';
+          localStorage.setItem(LS.model, S.model);
+          localStorage.setItem(LS.backend, S.backend);
+          localStorage.setItem(LS.args, buildArgs(S.gpu, S.model, S.backend));
+          S.args = localStorage.getItem(LS.args);
+        }
+        localStorage.setItem(K19, '1');
+      }
     } catch (e) {}
   })();
 
@@ -381,6 +391,182 @@
     });
   }
 
+  // ---------- 持续研究（不限时间、不限访问数，直到 cancel） ----------
+  // 与普通 analyze 的区别：不设 maxVisits / 截止时间，持续收 info 并定期回调 onUpdate，
+  // 直到外部 cancel()（翻页或点停止）才发 stop 收尾。返回控制器 { promise, cancel }。
+  function runZhiziStream(ctx, onUpdate, ctl) {
+    var size = ctx.size || 19;
+    var color = ctx.color === 2 ? 'W' : 'B';
+    S.lastError = '';
+    var scanIdx = S.lines.length;
+    var best = {}, stopSent = false, lastEmit = 0, ackBefore = 0;
+    var startedAt = Date.now(), gotInfo = false;
+    function current() {
+      var arr = Object.keys(best).map(function (k) { return best[k]; });
+      arr.sort(function (a, b) { return (a.order - b.order) || (b.visits - a.visits); });
+      var maxVisits = arr.reduce(function (m, x) { return Math.max(m, x.visits || 0); }, 0);
+      return { ok: true, candidates: arr, live: true, totalVisits: maxVisits };
+    }
+    function emitNow() {
+      var res = current();
+      if (onUpdate) { try { onUpdate(res); } catch (e) {} }
+      return res;
+    }
+    return new Promise(function (resolve) {
+      function sendStop() {
+        if (!stopSent) { stopSent = true; ackBefore = S.recvGtp; emitStop(); }
+      }
+      function stopAndWait() {
+        sendStop();
+        var t0 = Date.now();
+        (function waitAck() {
+          if (S.recvGtp > ackBefore || Date.now() - t0 > 2500 || !S.socket) {
+            return resolve(current());
+          }
+          setTimeout(waitAck, 30);
+        })();
+      }
+      ctl._stop = sendStop;
+      emitAnalysis('kata-analyze ' + color + ' 10'); // 每 100ms 报告一次
+      (function tick() {
+        if (ctl.cancelled) return stopAndWait();
+        if (!S.socket || !S.ready) {
+          return resolve({ ok: false, candidates: [], error: '智子连接已断开' });
+        }
+        if (scanIdx > S.lines.length) scanIdx = 0; // 行缓冲被截断后重扫，避免索引错位
+        for (var i = scanIdx; i < S.lines.length; i++) {
+          var line = S.lines[i], h = line.charAt(0);
+          if (h === '?') { S.lastError = 'GTP 错误：' + line.slice(1).trim(); continue; }
+          if (line.indexOf('info ') < 0) continue;
+          var infs = parseInfoLine(line, size);
+          for (var q = 0; q < infs.length; q++) {
+            var inf = infs[q];
+            if (inf.x >= 0) { best[inf.move] = inf; gotInfo = true; }
+          }
+        }
+        scanIdx = S.lines.length;
+        // 保护：长时间一条分析都没有（未加载好/余额不足/权重异常），别无限干等
+        if (!gotInfo && Date.now() - startedAt > 15000) {
+          sendStop();
+          return resolve({ ok: false, candidates: [],
+            error: '智子长时间未返回分析' + (S.lastError ? '（' + S.lastError + '）' : '（请检查算力档位/余额/权重）') });
+        }
+        var now = Date.now();
+        if (now - lastEmit >= 250) { lastEmit = now; emitNow(); }
+        setTimeout(tick, 60);
+      })();
+    });
+  }
+
+  function streamAnalyze(ctx, onUpdate) {
+    var ctl = { cancelled: false };
+    ctl.promise = new Promise(function (resolve) { ctl._resolve = resolve; });
+    ctl.cancel = function () {
+      if (ctl.cancelled) return;
+      ctl.cancelled = true;
+      try { if (ctl._stop) ctl._stop(); } catch (e) {}
+    };
+
+    // 模拟模式：访问数持续增长，直到 cancel
+    if (S.mock) {
+      var base = mockAnalyze(ctx);
+      var total = 0;
+      var timer = setInterval(function () {
+        if (ctl.cancelled) return;
+        total += 240;
+        var cands = base.candidates.map(function (c, i) {
+          var cc = {};
+          for (var k in c) cc[k] = c[k];
+          cc.visits = Math.max(20, Math.round(total / (i + 1)));
+          return cc;
+        });
+        if (onUpdate) { try { onUpdate({ ok: true, candidates: cands, mock: true, live: true }); } catch (e) {} }
+      }, 300);
+      ctl._stop = function () {
+        clearInterval(timer);
+        ctl._resolve({ ok: true, candidates: base.candidates, mock: true });
+      };
+      if (onUpdate) { try { onUpdate({ ok: true, candidates: base.candidates, mock: true, live: true }); } catch (e) {} }
+      return ctl;
+    }
+
+    // 自建 WSS：一次发送超大 maxVisits 的 kata-analyze，持续消费推送；cancel 时终止
+    if (S.provider === 'custom') {
+      if (!S.customWs) { ctl._resolve({ ok: false, candidates: [], error: '请先填写自建算力 WSS 地址' }); return ctl; }
+      if (!/^wss?:\/\/\S+$/i.test(S.customWs)) { ctl._resolve({ ok: false, candidates: [], error: 'WSS 地址格式不对（应为 ws:// 或 wss:// 开头）' }); return ctl; }
+      var csize = ctx.size || 19;
+      var cmoves = [];
+      (ctx.moves || []).forEach(function (m) {
+        if (m.x < 0) return;
+        cmoves.push((m.color === 2 ? 'W' : 'B') + ':' + gtpOf(m.x, m.y, csize));
+      });
+      customConnect(S.customWs).then(function () {
+        if (ctl.cancelled) return ctl._resolve({ ok: false, cancelled: true, candidates: [] });
+        var qid = ++CS.id;
+        var from = CS.lastMsgs.length, best = {}, lastEmit = 0;
+        CS.ws.send(JSON.stringify({ id: qid, command: 'kata-analyze', interval: 200, maxVisits: 100000000,
+          moves: cmoves, rules: /japanese/i.test(ctx.rules || 'Chinese') ? 'japanese' : 'chinese',
+          komi: ctx.komi != null ? ctx.komi : 7.5, boardSize: csize }));
+        function snap() {
+          for (var i = from; i < CS.lastMsgs.length; i++) {
+            var msg = CS.lastMsgs[i];
+            if (!msg || msg.type !== 'analysis' || !msg.move) continue;
+            if (msg.id != null && msg.id !== qid) continue;
+            var p = parseGtp(String(msg.move).toUpperCase(), csize);
+            if (p.x < 0) continue;
+            var w = msg.winrate;
+            if (w != null && w > 1 && w <= 100) w = w / 100;
+            best[msg.move] = { x: p.x, y: p.y, move: String(msg.move).toUpperCase(),
+              winrate: w, scoreLead: msg.scoreLead, visits: msg.visits,
+              order: msg.order != null ? msg.order : 999, pv: msg.pv || [] };
+          }
+          from = CS.lastMsgs.length;
+          var arr = Object.keys(best).map(function (k) { return best[k]; });
+          arr.sort(function (a, b) { return (a.order - b.order) || (b.visits - a.visits); });
+          return arr;
+        }
+        var timer = setInterval(function () {
+          if (ctl.cancelled) return;
+          var arr = snap();
+          var now = Date.now();
+          if (arr.length && now - lastEmit >= 400) {
+            lastEmit = now;
+            if (onUpdate) { try { onUpdate({ ok: true, candidates: arr, live: true }); } catch (e) {} }
+          }
+        }, 150);
+        ctl._stop = function () {
+          clearInterval(timer);
+          try { if (CS.ws && CS.ws.readyState === 1) CS.ws.send(JSON.stringify({ command: 'terminate_all' })); } catch (e) {}
+          ctl._resolve({ ok: true, candidates: snap() });
+        };
+      }).catch(function (err) {
+        ctl._resolve({ ok: false, candidates: [], error: (err && err.message) || String(err) });
+      });
+      return ctl;
+    }
+
+    // 智子云
+    if (!S.token) { ctl._resolve({ ok: false, candidates: [], error: '尚未登录智子云' }); return ctl; }
+    var run = function () {
+      if (ctl.cancelled) return Promise.resolve({ ok: false, cancelled: true, candidates: [] });
+      return connect()
+        .then(function () {
+          if (ctl.cancelled) return { ok: false, cancelled: true, candidates: [] };
+          return syncBoard(ctx);
+        })
+        .then(function () {
+          if (ctl.cancelled) return { ok: false, cancelled: true, candidates: [] };
+          return runZhiziStream(ctx, onUpdate, ctl);
+        });
+    };
+    var result = S.queue.then(run, run);
+    S.queue = result.catch(function () {});
+    result.then(function (res) { ctl._resolve(res); }, function (err) {
+      ctl._resolve({ ok: false, candidates: [], error: (err && err.message) || String(err) });
+    });
+    return ctl;
+  }
+
   // ---------- 自建 WSS（KataGo analysis JSON 协议）----------
   // 与智子云的 socket.io+GTP 不同：自建走原生 WebSocket，发 {"command":"kata-analyze",...}
   // 收 {"type":"analysis",...}。无鉴权，URL 由用户填写（对齐 Next 的 custom-websocket）。
@@ -465,19 +651,22 @@
   }
 
   // 主分析入口：连接→摆盘→分析→返回候选（内部坐标）
+  // 真正串行排队：任务在轮到它时才启动（以前 connect/syncBoard 会提前执行，与在途流式分析交错）
   function analyzeMove(ctx) {
     if (S.mock) return Promise.resolve(mockAnalyze(ctx));
     if (S.provider === 'custom') {
-      var work = customAnalyze(ctx);
-      var r = S.queue.then(function () { return work; }, function () { return work; });
+      var runC = function () { return customAnalyze(ctx); };
+      var r = S.queue.then(runC, runC);
       S.queue = r.catch(function () {});
       return r;
     }
     if (!S.token) return Promise.reject(new Error('尚未登录智子云'));
-    var work2 = connect()
-      .then(function () { return syncBoard(ctx); })
-      .then(function () { return analyze(ctx); });
-    var result = S.queue.then(function () { return work2; }, function () { return work2; });
+    var run = function () {
+      return connect()
+        .then(function () { return syncBoard(ctx); })
+        .then(function () { return analyze(ctx); });
+    };
+    var result = S.queue.then(run, run);
     S.queue = result.catch(function () {});
     return result;
   }
@@ -551,6 +740,7 @@
 
     loginPassword: loginPassword, sendCode: sendCode, loginCode: loginCode, logout: logout,
     analyze: analyzeMove,
+    stream: streamAnalyze,
     disconnect: disconnect,
     // 诊断：连接状态与最近原始 stdout/stderr，供设置页排查"连上但不下子"
     diagnose: function () {

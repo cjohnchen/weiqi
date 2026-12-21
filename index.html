@@ -99,17 +99,20 @@
             <label class="chk"><input id="chk-auto" type="checkbox"> 玩家落子后 AI 自动应手</label>
             <label class="chk"><input id="chk-playwhite" type="checkbox"> 我执白（AI 执黑先下）</label>
           </div>
-          <p class="tip">提示 / 热力图复盘的详细结果见「棋谱」页顶部「分析」区。翻手只分析当前一手（按「每手访问」，默认 500v），不会再自动跑整局；整局 1000v「全局研究」只在点棋谱页顶部按钮时执行。</p>
+          <p class="tip">提示 / 热力图复盘的详细结果见「棋谱」页顶部「分析」区。翻手只分析当前一手（按「每手访问」，默认 500v），不会再自动跑整局；整局 1000v「全局研究」只在点棋谱页顶部按钮时执行。要深入研究某一手，点棋谱页顶部「启动智子」：不限时间、不限访问数，翻页或点「停止智子」才结束。</p>
         </div>
 
         <!-- 棋谱 -->
         <div class="tab-page" id="tab-kifu">
           <div id="analysis-box" class="analysis-box">
             <div class="analysis-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-              <span>分析（复盘 / 提示结果）</span>
-              <button id="btn-deep" class="link" title="整局逐手 1000v 深度研究，耗时较长，仅点击后执行">全局研究 1000v</button>
+              <span>分析（复盘 / 提示）</span>
+              <span class="deep-actions">
+                <button id="btn-zhizi" class="link zz-start" title="对当前这一手持续研究：不限时间、不限访问数，翻页或再点停止">启动智子</button>
+                <button id="btn-deep" class="link" title="整局逐手 1000v 深度研究，耗时较长，仅点击后执行">全局研究 1000v</button>
+              </span>
             </div>
-            <div id="analysis-text">载入棋谱后，翻手会自动分析当前局面；候选点标在棋盘上（中文一~五），点候选点或下方候选行看后续下法。</div>
+            <div id="analysis-text">载入棋谱后，翻手会自动分析当前局面；候选点标在棋盘上（中文一~五），点候选点或下方候选行看后续下法。要做深入研究时，点右上角「启动智子」：对当前这一手不限时间、不限访问数持续计算，翻页或点「停止智子」为止。</div>
             <div id="cand-list" class="cand-list"></div>
             <div id="var-box" class="var-box" style="display:none">
               <div class="var-head"><span id="var-title">后续变化</span><button id="var-clear" class="link">清除变化</button></div>
@@ -206,9 +209,9 @@
             </select>
             <div class="setting-title" style="margin-top:10px">模型（KataGo 权重）</div>
             <select id="sel-model">
-              <option value="10b512t">10B 512t · v1.17（官方默认，推荐）</option>
+              <option value="11b768t">11B 768t · v1.17（默认 · 旗舰）</option>
+              <option value="10b512t">10B 512t · v1.17（均衡）</option>
               <option value="10b384t">10B 384t · v1.17（轻量）</option>
-              <option value="11b768t">11B 768t · v1.17（旗舰）</option>
               <option value="20b">20B（让子常用）</option>
               <option value="28bnbt">28B NBT（旧权重）</option>
               <option value="18bnbt">18B NBT（旧权重）</option>
@@ -216,10 +219,10 @@
             </select>
             <div class="setting-title" style="margin-top:10px">引擎后端</div>
             <select id="sel-backend">
-              <option value="katago-TENSORRT">TensorRT（官方默认）</option>
-              <option value="katago-CUDA">CUDA（快速启动）</option>
+              <option value="katago-CUDA">CUDA（默认 · 快速启动）</option>
+              <option value="katago-TENSORRT">TensorRT（官方兼容）</option>
             </select>
-            <p class="tip">档位 / 模型 / 后端逐字对齐 Next 生产配置：默认「独享 1x + 10B 512t + TensorRT」。10b512t 是智子云端官方默认权重，完全支持。无 VIP 用「独享 1x」按量档。改完下次分析生效。</p>
+            <p class="tip">默认组合：档位「独享 1x」+ 模型「11B 768t」+ 后端「CUDA」。无 VIP 用「独享 1x」按量档。改完下次分析生效（按研究分析的连接会重建）。</p>
             <div class="setting-title" style="margin-top:10px">高级参数（手动覆盖以上组合）</div>
             <input id="inp-args" class="args" placeholder="--platform all ...">
             <div class="btn-grid2">

@@ -149,3 +149,9 @@ canvas { display: block; width: 100%; height: auto; touch-action: manipulation; 
   .panel { flex: none; }
   .sub { display: none; }
 }
+/* 分析区右上角：启动智子 / 全局研究 */
+.deep-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.analysis-title > span:first-child { white-space: nowrap; font-size: 13px; }
+.deep-actions .link { white-space: nowrap; }
+.zz-start.on { color: #c0392b; font-weight: 600; }
+.link:disabled { opacity: .45; }

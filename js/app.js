@@ -19,6 +19,12 @@
   var reviewTimer = null;   // 复盘翻手自动提示的防抖定时器
   var reviewSeq = 0;        // 翻手代号：每次导航+1，作废更早排队的自动分析
   var analysisSeq = 0;      // 分析请求序号，丢弃过期结果，避免快速翻手时旧结果覆盖新局面
+  var deepOn = false;       // 智子持续研究进行中（不限时间/访问，直到翻页或停止）
+  var deepCtl = null;       // 当前持续研究的控制器 { cancel, promise }
+  var deepSeq = 0;          // 研究会话代号：停止或翻页后作废旧回调
+  var pendingDeep = false;  // 忙时点了启动：等当前分析结束后自动启动
+  var deepPaintAt = 0;      // UI 刷新节流时间戳
+  var deepSig = '';         // 候选顺序签名：没变就原地更新数字，不重建列表（避免打断点击）
   // 棋谱浏览：allMoves 保存完整手序，viewIdx = 当前显示到第几手（0..allMoves.length）
   // viewIdx === -1 表示"实时对弈模式"（跟随 engine.moves）
   var allMoves = [];
@@ -191,7 +197,7 @@
         }
       }
     }
-    if (busy) { toast('AI 正在思考…'); return; }
+    if (busy) { toast(deepOn ? '智子研究中，翻页或点「停止智子」结束' : 'AI 正在思考…'); return; }
     // 问题手热力点可直接点击：跳到该手之前，看看当时更好的下法
     // 热力层 pointer-events:none，点击穿透到棋盘，因此在这里按坐标命中
     // 仅在热力图可见时命中，避免影响正常对弈落子
@@ -258,6 +264,7 @@
   // 跳到指定手；-1 回到实时对弈
   function gotoMove(idx) {
     var total = allMoves.length;
+    if (deepOn) stopDeep(false); // 翻页即停止智子持续研究
     if (idx < 0) { viewIdx = -1; }
     else { viewIdx = Math.max(0, Math.min(total, idx)); }
     showHints = []; clearVariation();
@@ -277,7 +284,7 @@
     var sw = $('chk-autoreview');
     clearTimeout(reviewTimer);
     var gen = ++reviewSeq;
-    if (!sw || !sw.checked || viewIdx < 0) return;
+    if (!sw || !sw.checked || viewIdx < 0 || deepOn) return;
     reviewTimer = setTimeout(function () {
       if (gen !== reviewSeq || viewIdx < 0 || !$('chk-autoreview').checked) return;
       if (busy) { scheduleAutoReview(); return; } // 上一手还在分析，稍后重试（不在分析中打断）
@@ -286,6 +293,7 @@
   }
 
   function newGame(sz, km) {
+    if (deepOn) stopDeep(false);
     size = sz || parseInt($('sel-size').value, 10) || 19;
     komi = km != null ? km : parseFloat($('inp-komi').value) || 7.5;
     engine = new GoBoard.Engine(size);
@@ -324,6 +332,7 @@
   function loadKifu(id) {
     var k = Ku.get(id);
     if (!k) return;
+    if (deepOn) stopDeep(false);
     currentKifuId = k.id;
     size = k.size || 19; komi = k.komi != null ? k.komi : 7.5;
     $('sel-size').value = String(size); $('inp-komi').value = String(komi);
@@ -371,6 +380,10 @@
     busy = v;
     ['btn-ai', 'btn-hint', 'btn-review', 'btn-deep'].forEach(function (id) { if ($(id)) $(id).disabled = v; });
     if (v) toast(label || '分析中…', 60000);
+    else if (pendingDeep) {
+      pendingDeep = false;
+      setTimeout(function () { if (!busy && !deepOn) startDeepNow(); }, 0);
+    }
   }
 
   // ---------- 智子云 ----------
@@ -481,6 +494,107 @@
   function hint() { analyzePosition('智子云分析中…'); }
   function analyzeHere() { analyzePosition('智子云分析当前局面…'); }
 
+  // ---------- 智子持续研究（棋谱某一手）：不限时间、不限访问，直到翻页或点停止 ----------
+  function setZhiziBtn() {
+    var b = $('btn-zhizi'); if (!b) return;
+    b.textContent = deepOn ? '停止智子' : '启动智子';
+    b.classList.toggle('on', deepOn);
+  }
+  function stopDeep(manual) {
+    if (!deepOn && !deepCtl) return;
+    deepOn = false;
+    deepSeq++; // 作废旧流回调
+    var ctl = deepCtl; deepCtl = null;
+    if (ctl) { try { ctl.cancel(); } catch (e) {} }
+    setZhiziBtn();
+    if (busy) setBusy(false);
+    if (manual) {
+      var t = $('analysis-text').textContent || '';
+      t = t.replace(/\n不限时间\/访问，持续研究中；翻页或点「停止智子」结束。\s*$/, '');
+      $('analysis-text').textContent = t + '\n已停止智子研究，以上为最后结果（可再点「启动智子」继续）。';
+      toast('已停止智子研究');
+    }
+  }
+  function startDeepNow() {
+    if (deepOn) return;
+    if (busy) { pendingDeep = true; return; }
+    if (viewIdx < 0) {
+      toast('请先在「棋谱」里翻到要研究的一手，再点「启动智子」', 3200);
+      return;
+    }
+    clearTimeout(reviewTimer); reviewSeq++; // 取消排队中的自动提示
+    analysisSeq++; // 作废在途普通分析
+    deepOn = true; deepSeq++;
+    var mySeq = deepSeq;
+    deepSig = ''; deepPaintAt = 0;
+    setZhiziBtn();
+    setBusy(true, '智子持续研究中…');
+    toast('智子持续研究已启动（翻页或点「停止智子」结束）', 2200); // 覆盖 setBusy 的长提示，避免浮层常驻
+    $('analysis-text').textContent = '智子研究启动中…（不限时间、不限访问数；翻页或点「停止智子」结束）';
+    var ctl = Zhizi.stream(ctxForPosition(), function (res) {
+      if (!deepOn || mySeq !== deepSeq) return;
+      if (!res || !res.ok) return;
+      if (Date.now() - deepPaintAt < 350) return; // 节流刷新
+      deepPaintAt = Date.now();
+      paintDeep(res);
+    });
+    deepCtl = ctl;
+    ctl.promise.then(function (res) {
+      if (mySeq !== deepSeq) return; // 已停止/翻页，忽略
+      deepOn = false; deepCtl = null;
+      setZhiziBtn();
+      setBusy(false);
+      if (res && !res.ok && !res.cancelled) {
+        $('analysis-text').textContent = '智子研究中断：' + (res.error || '连接已断开');
+        toast('智子研究中断：' + (res.error || '连接已断开'), 4500);
+      } else if (!res || !res.cancelled) {
+        toast('智子研究已结束');
+      }
+    });
+  }
+  function toggleDeep() {
+    if (deepOn) { stopDeep(true); return; }
+    if (busy) {
+      pendingDeep = true;
+      toast('当前分析结束后自动启动智子…', 2200);
+      return;
+    }
+    startDeepNow();
+  }
+  function paintDeep(res) {
+    var top = (res.candidates || []).slice(0, 5);
+    if (!top.length) return;
+    lastAnalysis = res;
+    showHints = res.candidates;
+    draw();
+    var vb = viewBoard();
+    var who = vb.currentColor === 1 ? '黑' : '白';
+    var c = top[0];
+    var coord = c.x >= 0 ? (LETTERS[c.x] + (size - c.y)) : '停一手';
+    var wr = c.winrate != null ? (c.winrate * 100).toFixed(1) + '%' : '—';
+    var lead = c.scoreLead != null ? ('，领先 ' + (c.scoreLead >= 0 ? '+' : '') + c.scoreLead.toFixed(1) + ' 目') : '';
+    $('analysis-text').textContent = '智子研究中（' + (viewIdx >= 0 ? '第 ' + viewIdx + ' 手后' : '实时') +
+      ' · ' + who + '方行棋）· 已计算 ' + (c.visits || 0) + ' 次访问 · 最佳 ' + coord + '，胜率 ' + wr + lead +
+      '\n不限时间/访问，持续研究中；翻页或点「停止智子」结束。';
+    // 候选列表：顺序未变时原地更新数字（不重建 DOM，避免流更新打断点击）
+    var sig = top.map(function (x) { return x.x + ',' + x.y + ',' + (x.order != null ? x.order : 999); }).join('|') + '#' + selectedCand;
+    if (sig === deepSig) {
+      var rows = $('cand-list').querySelectorAll('.cand-row');
+      for (var i = 0; i < rows.length && i < top.length; i++) {
+        var cc = top[i];
+        var wrEl = rows[i].querySelector('.cand-wr');
+        var leadEl = rows[i].querySelector('.cand-lead');
+        var visEl = rows[i].querySelector('.cand-vis');
+        if (wrEl) wrEl.textContent = '胜 ' + (cc.winrate != null ? (cc.winrate * 100).toFixed(1) + '%' : '—');
+        if (leadEl) leadEl.textContent = cc.scoreLead != null ? ((cc.scoreLead >= 0 ? '+' : '') + cc.scoreLead.toFixed(1)) : '—';
+        if (visEl) visEl.textContent = (cc.visits || 0) + ' vis';
+      }
+      return;
+    }
+    deepSig = sig;
+    Viz.candidates($('cand-list'), res, size, pickCandidate, selectedCand);
+  }
+
   // 选中某个候选点 → 用它的 PV 在棋盘上摆出后续变化
   function selectCandidate(c, i) {
     if (!c) return;
@@ -504,6 +618,8 @@
   // 从候选列表点选：候选列表在「棋谱」页、棋盘在页面顶部，棋盘若滚出视野就滚回去，
   // 保证点完候选能直接看到棋盘上的变化图
   function pickCandidate(c, i) {
+    // 持续研究流会不断更新候选：尽量用当前最新结果，后续变化线不会停留在旧 PV
+    if (lastAnalysis && lastAnalysis.candidates && lastAnalysis.candidates[i]) c = lastAnalysis.candidates[i];
     selectCandidate(c, i);
     var r = canvas.getBoundingClientRect();
     var vh = window.innerHeight || document.documentElement.clientHeight;
@@ -659,6 +775,7 @@
   bind('btn-hint', function () { hint(); });
   bind('btn-review', function () { review(false); });
   bind('btn-deep', function () { review(true); });
+  bind('btn-zhizi', function () { toggleDeep(); });
   // 棋谱导航
   bind('nav-first', function () { gotoMove(0); });
   bind('nav-prev', function () { gotoMove((viewIdx < 0 ? allMoves.length : viewIdx) - 1); });

@@ -1,0 +1,1004 @@
+/*
+ * 围棋助手 —— 主逻辑
+ * 依赖：SGF, GoBoard, Zhizi, Ku, socket.io
+ */
+(function () {
+  'use strict';
+
+  var engine = new GoBoard.Engine(19);
+  var currentKifuId = null;
+  var komi = 7.5;
+  var size = 19;
+  var showHints = [];       // 当前局面的候选点（完整数据）；棋盘只画前 6 个
+  var selectedCand = -1;    // 当前选中看后续的候选下标
+  var pvMoves = [];         // 选中候选的后续变化（半透明棋子）
+  var lastAnalysis = null;
+  var busy = false;
+  var CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十']; // 棋盘候选点中文序号
+  var reviewTimer = null;   // 复盘翻手自动提示的防抖定时器
+  var reviewSeq = 0;        // 翻手代号：每次导航+1，作废更早排队的自动分析
+  var analysisSeq = 0;      // 分析请求序号，丢弃过期结果，避免快速翻手时旧结果覆盖新局面
+  // 棋谱浏览：allMoves 保存完整手序，viewIdx = 当前显示到第几手（0..allMoves.length）
+  // viewIdx === -1 表示"实时对弈模式"（跟随 engine.moves）
+  var allMoves = [];
+  var viewIdx = -1;
+  var gameSetup = [];
+  var badMoves = [];   // 复盘问题手 [{x,y,loss,moveNo,color}]
+  var canvas = document.getElementById('board');
+  var ctx = canvas.getContext('2d');
+
+  function $(id) { return document.getElementById(id); }
+  var LETTERS = 'ABCDEFGHJKLMNOPQRSTUVWXYZ'; // 跳过 I，与 SGF/GTP 一致
+  // GTP 坐标（如 D4 / Q16 / pass）→ 内部 {x,y}；pv 用得上
+  function gtpToXY(s, n) {
+    s = String(s || '').trim().toUpperCase();
+    if (!s || s === 'PASS' || s === 'TT') return { x: -1, y: -1 };
+    var x = LETTERS.indexOf(s.charAt(0));
+    var y = n - (parseInt(s.slice(1), 10) || 0);
+    if (x < 0 || y < 0 || y >= n) return { x: -1, y: -1 };
+    return { x: x, y: y };
+  }
+  function toast(msg, ms) {
+    var t = $('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(t._timer); t._timer = setTimeout(function () { t.classList.remove('show'); }, ms || 2200);
+  }
+
+  // ---------- 棋盘渲染 ----------
+  function resizeCanvas() {
+    var wrap = canvas.parentElement;
+    var w = Math.max(280, Math.min(wrap.clientWidth, 560));
+    var dpr = window.devicePixelRatio || 1;
+    canvas.style.width = w + 'px';
+    canvas.style.height = w + 'px';
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(w * dpr);
+    // 热力层与主棋盘必须同尺寸且绝对定位叠放，否则问题手圈错位 / 木色空白顶歪棋盘
+    var heat = document.getElementById('heat-layer');
+    if (heat) {
+      heat.style.width = w + 'px'; heat.style.height = w + 'px';
+      heat.width = Math.round(w * dpr); heat.height = Math.round(w * dpr);
+      if (window.Viz && badMoves && badMoves.length) Viz.heat(heat, engine, badMoves);
+    }
+    var hint = document.getElementById('hint-layer');
+    if (hint) { hint.style.width = w + 'px'; hint.style.height = w + 'px'; }
+    draw();
+  }
+
+  // 按浏览游标生成"显示用棋盘"：实时模式直接用 engine，浏览模式重放前 viewIdx 手
+  function viewBoard() {
+    if (viewIdx < 0) return engine;
+    var b = new GoBoard.Engine(size);
+    (gameSetup || []).forEach(function (s) { if (s.x >= 0) b.setStone(s.x, s.y, s.color); });
+    var seq = allMoves.slice(0, viewIdx);
+    seq.forEach(function (m) {
+      if (m.x < 0 || m.y < 0) { b.pass(); return; }
+      var r = b.play(m.x, m.y, m.color);
+      if (!r.ok) b.play(m.x, m.y, m.color === 1 ? 2 : 1);
+    });
+    return b;
+  }
+
+  function draw() {
+    var W = canvas.width, n = size;
+    var pad = W * 0.055;
+    var step = (W - pad * 2) / (n - 1);
+    var R = Math.max(4, step * 0.46);
+    var vb = viewBoard();
+    ctx.clearRect(0, 0, W, W);
+    // 木纹底
+    ctx.fillStyle = '#dcb678'; ctx.fillRect(0, 0, W, W);
+    ctx.strokeStyle = 'rgba(90,60,20,.06)';
+    for (var g = 0; g < W; g += 6) { ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(W, g); ctx.stroke(); }
+    // 网格
+    ctx.strokeStyle = '#3a2c18'; ctx.lineWidth = Math.max(1, W / 560);
+    for (var i = 0; i < n; i++) {
+      ctx.beginPath(); ctx.moveTo(pad, pad + i * step); ctx.lineTo(pad + (n - 1) * step, pad + i * step); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pad + i * step, pad); ctx.lineTo(pad + i * step, pad + (n - 1) * step); ctx.stroke();
+    }
+    // 星位
+    var stars = n === 19 ? [[3,3],[9,3],[15,3],[3,9],[9,9],[15,9],[3,15],[9,15],[15,15]]
+      : n === 13 ? [[3,3],[6,3],[9,3],[3,6],[6,6],[9,6],[3,9],[6,9],[9,9]]
+      : [[2,2],[4,2],[6,2],[2,4],[4,4],[6,4],[2,6],[4,6],[6,6]];
+    ctx.fillStyle = '#3a2c18';
+    stars.forEach(function (s) { ctx.beginPath(); ctx.arc(pad + s[0] * step, pad + s[1] * step, Math.max(2, step * 0.1), 0, 7); ctx.fill(); });
+
+    // 最后一手标记
+    var last = vb.moves[vb.moves.length - 1];
+    if (last && !last.pass) {
+      ctx.strokeStyle = 'rgba(220,60,60,.85)'; ctx.lineWidth = Math.max(1.5, W / 300);
+      ctx.beginPath(); ctx.arc(pad + last.x * step, pad + last.y * step, R * 0.55, 0, 7); ctx.stroke();
+    }
+    // 棋子
+    for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) {
+      var v = vb.get(x, y);
+      if (!v) continue;
+      var cx = pad + x * step, cy = pad + y * step;
+      var grad = ctx.createRadialGradient(cx - R * .3, cy - R * .3, R * .1, cx, cy, R);
+      if (v === 1) { grad.addColorStop(0, '#5a5a5a'); grad.addColorStop(1, '#0d0d0d'); }
+      else { grad.addColorStop(0, '#fff'); grad.addColorStop(1, '#d8d8d8'); }
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    // 候选点标记：与好学堂一致，棋盘上带中文序号的可选候选点（只要前五位）
+    var drawN = Math.min(showHints.length, 5);
+    for (var hi = 0; hi < drawN; hi++) {
+      var h = showHints[hi];
+      if (!h || h.x < 0) continue;
+      var hx = pad + h.x * step, hy = pad + h.y * step;
+      var selected = hi === selectedCand;
+      var best = hi === 0;
+      ctx.lineWidth = Math.max(2, W / 250);
+      if (best) ctx.strokeStyle = '#e83030';
+      else if (selected) ctx.strokeStyle = '#0b9e78';
+      else ctx.strokeStyle = '#2b6cff';
+      ctx.beginPath(); ctx.arc(hx, hy, R * 0.92, 0, 7); ctx.stroke();
+      // 序号标签：最佳红实底，其余白底描边，选中绿底
+      var labR = Math.max(8, R * 0.62);
+      ctx.beginPath(); ctx.arc(hx, hy, labR, 0, 7);
+      ctx.fillStyle = best ? '#e83030' : (selected ? '#0b9e78' : '#ffffff');
+      ctx.fill();
+      if (!best && !selected) { ctx.lineWidth = 1.5; ctx.strokeStyle = '#2b6cff'; ctx.stroke(); }
+      ctx.fillStyle = (best || selected) ? '#fff' : '#2b6cff';
+      // 好学堂风格：棋盘上用中文「一二三四五」；候选分析列表里仍用阿拉伯数字
+      ctx.font = 'bold ' + Math.round(labR * 1.1) + 'px "PingFang SC","Microsoft YaHei",sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(CN_NUM[hi] || String(hi + 1), hx, hy + 0.5);
+    }
+    // 选中候选的后续变化：半透明棋子 + 手数，直观"看怎么下"
+    if (pvMoves.length) {
+      pvMoves.forEach(function (m, pi) {
+        if (m.x < 0 || m.x >= n || m.y < 0 || m.y >= n) return;
+        var vx = pad + m.x * step, vy = pad + m.y * step;
+        ctx.save(); ctx.globalAlpha = 0.5;
+        var gr = ctx.createRadialGradient(vx - R * .3, vy - R * .3, R * .1, vx, vy, R * .9);
+        if (m.color === 1) { gr.addColorStop(0, '#5a5a5a'); gr.addColorStop(1, '#0d0d0d'); }
+        else { gr.addColorStop(0, '#fff'); gr.addColorStop(1, '#d8d8d8'); }
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(vx, vy, R * .9, 0, 7); ctx.fill();
+        ctx.restore();
+        ctx.fillStyle = m.color === 1 ? '#fff' : '#111';
+        ctx.font = 'bold ' + Math.round(R * 0.95) + 'px sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(pi + 1), vx, vy + 0.5);
+      });
+    }
+  }
+
+  function eventPos(e) {
+    var rect = canvas.getBoundingClientRect();
+    var t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
+    var px = (t.clientX - rect.left) / rect.width;
+    var py = (t.clientY - rect.top) / rect.height;
+    var pad = 0.055;
+    var x = Math.round((px - pad) / (1 - 2 * pad) * (size - 1));
+    var y = Math.round((py - pad) / (1 - 2 * pad) * (size - 1));
+    return { x: x, y: y };
+  }
+
+  function onBoardTap(e) {
+    if (busy) { toast('AI 正在思考…'); return; }
+    var p = eventPos(e);
+    if (p.x < 0 || p.y < 0 || p.x >= size || p.y >= size) return;
+    // 问题手热力点可直接点击：跳到该手之前，看看当时更好的下法
+    // 热力层 pointer-events:none，点击穿透到棋盘，因此在这里按坐标命中
+    // 仅在热力图可见时命中，避免影响正常对弈落子
+    var heatVisible = $('heat-legend') && $('heat-legend').style.display !== 'none';
+    if (badMoves.length && heatVisible) {
+      for (var bi = 0; bi < badMoves.length; bi++) {
+        var bm = badMoves[bi];
+        if (bm.x === p.x && bm.y === p.y) {
+          var target = Math.max(0, bm.moveNo - 1);
+          gotoMove(target);
+          if (!$('chk-autoreview') || !$('chk-autoreview').checked) {
+            clearTimeout(reviewTimer); analyzeHere();
+          }
+          toast('第 ' + bm.moveNo + ' 手问题手，已回到该手前，正在分析更好下法', 2400);
+          return;
+        }
+      }
+    }
+    // 复盘浏览时，点候选点＝选中看后续变化（不打断实时落子）
+    if (viewIdx >= 0) {
+      var tapN = Math.min(showHints.length, 5);
+      for (var ci = 0; ci < tapN; ci++) {
+        var ch = showHints[ci];
+        if (ch && ch.x >= 0 && ch.x === p.x && ch.y === p.y) {
+          selectCandidate(ch, ci);
+          toast('第 ' + (ci + 1) + ' 选点：' + (LETTERS[ch.x] + (size - ch.y)) + '，已显示后续变化', 1600);
+          return;
+        }
+      }
+    }
+    var color = engine.currentColor;
+    if ($('chk-playwhite').checked) color = engine.moves.length % 2 === 0 ? 2 : 1;
+    if (viewIdx >= 0) gotoMove(-1); // 从浏览模式落子，先回到实时最新局面
+    var res = engine.play(p.x, p.y, color);
+    if (!res.ok) { toast(res.error); return; }
+    showHints = [];
+    refreshUI();
+    saveCurrent();
+    if ($('chk-auto').checked && !engine.moves[engine.moves.length - 1].pass && engine.currentColor === humanColor()) {
+      // 轮到 AI（当前行棋方不是人类）
+      aiMove();
+    }
+  }
+  function humanColor() { return $('chk-playwhite').checked ? 2 : 1; }
+  canvas.addEventListener('click', onBoardTap);
+
+  // ---------- UI ----------
+  function refreshUI() {
+    var vb = viewBoard();
+    draw();
+    var turn = vb.currentColor;
+    var shown = viewIdx < 0 ? engine.moves.length : viewIdx;
+    $('turn-info').textContent = (turn === 1 ? '黑方' : '白方') + '行棋';
+    $('move-info').textContent = '第 ' + shown + ' 手' + (viewIdx >= 0 ? ' / ' + allMoves.length : '');
+    $('cap-black').textContent = '提 ' + vb.captures[1];
+    $('cap-white').textContent = '提 ' + vb.captures[2];
+    $('p-black').classList.toggle('active', turn === 1);
+    $('p-white').classList.toggle('active', turn === 2);
+    $('chk-playwhite').disabled = engine.moves.length > 0;
+    updateNav();
+  }
+
+  // 同步棋谱导航条的进度与按钮
+  function updateNav() {
+    var total = allMoves.length;
+    var cur = viewIdx < 0 ? total : viewIdx;
+    var range = $('nav-range');
+    if (!range) return;
+    range.max = String(total);
+    range.value = String(cur);
+    $('nav-pos').textContent = cur + ' / ' + total;
+    $('nav-first').disabled = $('nav-prev').disabled = (cur <= 0);
+    $('nav-next').disabled = $('nav-last').disabled = (cur >= total);
+  }
+
+  // 跳到指定手；-1 回到实时对弈
+  function gotoMove(idx) {
+    var total = allMoves.length;
+    if (idx < 0) { viewIdx = -1; }
+    else { viewIdx = Math.max(0, Math.min(total, idx)); }
+    showHints = []; clearVariation();
+    analysisSeq++; // 作废任何在途分析，避免旧结果落到新局面
+    refreshUI();
+    scheduleAutoReview(); // 复盘浏览且开关开启时，自动分析当前局面（防抖）
+  }
+
+  // 复盘翻手自动提示：开启后每停在一手就分析当前局面；拖动进度条时用防抖只分析最后一次
+  function scheduleAutoReview() {
+    var sw = $('chk-autoreview');
+    clearTimeout(reviewTimer);
+    var gen = ++reviewSeq;
+    if (!sw || !sw.checked || viewIdx < 0) return;
+    reviewTimer = setTimeout(function () {
+      if (gen !== reviewSeq || viewIdx < 0 || !$('chk-autoreview').checked) return;
+      if (busy) { scheduleAutoReview(); return; } // 上一手还在分析，稍后重试（不在分析中打断）
+      analyzeHere();
+    }, 320);
+  }
+
+  function newGame(sz, km) {
+    size = sz || parseInt($('sel-size').value, 10) || 19;
+    komi = km != null ? km : parseFloat($('inp-komi').value) || 7.5;
+    engine = new GoBoard.Engine(size);
+    allMoves = []; viewIdx = -1; gameSetup = []; badMoves = [];
+    if ($('chk-playwhite').checked) {
+      // AI 执黑，先落一子
+      aiMove(true);
+    }
+    showHints = []; lastAnalysis = null; clearVariation();
+    refreshUI();
+    $('analysis-text').textContent = '新局已开始。点「AI 应手」或「提示」开始分析。';
+    $('chart').innerHTML = ''; $('cand-list').innerHTML = '';
+    $('curve-wrap').style.display = 'none'; $('heat-legend').style.display = 'none';
+    if (window.Viz) Viz.clearHeat($('heat-layer'));
+    toast('新局已开始（' + size + ' 路）');
+  }
+
+  function saveCurrent() {
+    if (!currentKifuId) currentKifuId = Ku.nextId();
+    var game = {
+      size: size, komi: komi, rules: 'Chinese', result: '',
+      black: '我', white: 'AI',
+      moves: engine.moves.map(function (m) { return { x: m.x, y: m.y, color: m.color }; }),
+      setup: [], comments: {}
+    };
+    var existing = Ku.get(currentKifuId);
+    var kifu = {
+      id: currentKifuId, name: existing ? existing.name : ('对局 ' + new Date().toLocaleString('zh-CN', { hour12: false })),
+      size: size, komi: komi, rules: 'Chinese', result: '', black: '我', white: 'AI',
+      moves: game.moves, setup: [], comments: {}, sgf: SGF.stringify(game)
+    };
+    Ku.save(kifu);
+    renderKifuList();
+  }
+
+  function loadKifu(id) {
+    var k = Ku.get(id);
+    if (!k) return;
+    currentKifuId = k.id;
+    size = k.size || 19; komi = k.komi != null ? k.komi : 7.5;
+    $('sel-size').value = String(size); $('inp-komi').value = String(komi);
+    engine = new GoBoard.Engine(size);
+    engine.loadMoves(k.moves, k.setup);
+    allMoves = (k.moves || []).map(function (m) { return { x: m.x, y: m.y, color: m.color, pass: m.x < 0 || m.y < 0 }; });
+    gameSetup = (k.setup || []).slice();
+    viewIdx = allMoves.length; // 浏览模式，先看终局，可往前拖
+    badMoves = [];
+    showHints = []; lastAnalysis = null; clearVariation();
+    $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
+    $('badmove-wrap').style.display = 'none';
+    $('curve-wrap').style.display = 'none'; $('heat-legend').style.display = 'none';
+    if (window.Viz) Viz.clearHeat($('heat-layer'));
+    refreshUI();
+    switchTab('play');
+    toast('已载入：' + k.name + '（拖动进度条复盘，共 ' + allMoves.length + ' 手）');
+    scheduleAutoReview();
+  }
+
+  function renderKifuList() {
+    var list = Ku.list(), box = $('kifu-list');
+    if (!list.length) { box.innerHTML = '<div class="kifu-sub" style="padding:12px">暂无棋谱，点「载入示例」或「保存棋谱」。</div>'; return; }
+    box.innerHTML = '';
+    list.forEach(function (k) {
+      var item = document.createElement('div'); item.className = 'kifu-item';
+      var meta = document.createElement('div'); meta.className = 'kifu-meta';
+      meta.innerHTML = '<div class="kifu-name"></div><div class="kifu-sub">' + k.size + '路 · ' + k.moves + '手 · ' + (k.result || '对局') + '</div>';
+      meta.querySelector('.kifu-name').textContent = k.name;
+      meta.onclick = function () { loadKifu(k.id); };
+      var del = document.createElement('button'); del.className = 'kifu-del'; del.textContent = '×';
+      del.onclick = function () { if (confirm('删除棋谱「' + k.name + '」？')) { Ku.remove(k.id); renderKifuList(); } };
+      item.appendChild(meta); item.appendChild(del);
+      box.appendChild(item);
+    });
+  }
+
+  function switchTab(name) {
+    var tabs = document.querySelectorAll('.tab'), pages = document.querySelectorAll('.tab-page');
+    tabs.forEach(function (t) { t.classList.toggle('active', t.getAttribute('data-tab') === name); });
+    pages.forEach(function (p) { p.classList.toggle('active', p.id === 'tab-' + name); });
+  }
+
+  function setBusy(v, label) {
+    busy = v;
+    ['btn-ai', 'btn-hint', 'btn-review'].forEach(function (id) { $(id).disabled = v; });
+    if (v) toast(label || '分析中…', 60000);
+  }
+
+  // ---------- 智子云 ----------
+  function getVisits() {
+    var v = parseInt($('inp-visits') ? $('inp-visits').value : 0, 10);
+    if (!isFinite(v) || v < 50) v = 500;
+    if (v > 5000) v = 5000;
+    return v;
+  }
+  function ctxForAnalysis(color) {
+    return {
+      size: size, komi: komi, rules: 'Chinese',
+      moves: engine.moves.filter(function (m) { return !m.pass; }).map(function (m) { return { x: m.x, y: m.y, color: m.color }; }),
+      color: color || engine.currentColor,
+      level: parseInt($('rng-level').value, 10),
+      maxVisits: getVisits(),
+      waitMs: 45000   // 兜底；正常算力下达到 maxVisits 即落子，不会等满
+    };
+  }
+  // 当前"显示局面"的分析上下文：复盘浏览时用 viewBoard 的手序，实时时等同 engine
+  function ctxForPosition(color) {
+    var vb = viewBoard();
+    var moves = [];
+    (gameSetup || []).forEach(function (s) { if (s.x >= 0) moves.push({ x: s.x, y: s.y, color: s.color }); });
+    (vb.moves || []).forEach(function (m) {
+      if (m.pass || m.x < 0 || m.y < 0) return;
+      moves.push({ x: m.x, y: m.y, color: m.color });
+    });
+    return {
+      size: size, komi: komi, rules: 'Chinese', moves: moves,
+      color: color || vb.currentColor,
+      level: parseInt($('rng-level').value, 10),
+      maxVisits: getVisits(), waitMs: 45000
+    };
+  }
+
+  function describeCandidates(res) {
+    if (!res || !res.candidates || !res.candidates.length) return '未返回候选着法。';
+    var c = res.candidates[0];
+    var coord = c.x >= 0 ? (SGF.LETTERS[c.x] + (size - c.y)) : '停一手';
+    var wr = c.winrate != null ? (c.winrate * 100).toFixed(1) + '%' : '—';
+    var txt = '最佳着法：' + coord + '\n行棋方胜率：' + wr +
+      (c.scoreLead != null ? '\n领先：' + c.scoreLead.toFixed(1) + ' 目' : '') +
+      (res.mock ? '\n（模拟数据）' : '');
+    return txt;
+  }
+
+  function aiMove(isFirst) {
+    if (busy) return;
+    var color = engine.currentColor;
+    setBusy(true, '智子云思考中…');
+    Zhizi.analyze(ctxForAnalysis(color))
+      .then(function (res) {
+        lastAnalysis = res;
+        var c = res.candidates && res.candidates[0];
+        if (!res.ok || !c) {
+          // 不再静默停一手——明确告诉用户为什么没落子
+          var msg = (res && res.error) || '智子未返回候选着法（请检查算力档位/余额/权重，或看设置页「连接诊断」）';
+          $('analysis-text').textContent = 'AI 应手失败：' + msg;
+          toast('AI 未落子：' + msg, 5000);
+          Viz.candidates($('cand-list'), null, size);
+          return;
+        }
+        if (c.x < 0) { engine.pass(); }
+        else {
+          var r = engine.play(c.x, c.y, color);
+          if (!r.ok) { toast('AI 着法不合法：' + r.error); return; }
+        }
+        showHints = []; clearVariation(); refreshUI(); saveCurrent();
+        $('analysis-text').textContent = describeCandidates(res);
+        Viz.candidates($('cand-list'), res, size);
+      })
+      .catch(function (e) { toast('AI 应手失败：' + e.message, 4000); $('analysis-text').textContent = '失败：' + e.message; })
+      .then(function () { setBusy(false); });
+  }
+
+  // 分析当前显示局面：复盘浏览时看的是当前手，实时时看的是实时局面
+  function analyzePosition(label) {
+    if (busy) return;
+    var seq = ++analysisSeq;
+    setBusy(true, label || '智子云分析中…');
+    Zhizi.analyze(ctxForPosition())
+      .then(function (res) {
+        if (seq !== analysisSeq) return; // 过期结果（用户已翻到别的手），丢弃，避免覆盖新局面
+        lastAnalysis = res;
+        clearVariation();
+        if (!res.ok || !res.candidates || !res.candidates.length) {
+          showHints = []; draw();
+          Viz.candidates($('cand-list'), null, size);
+          $('analysis-text').textContent = '分析失败：' + ((res && res.error) || '智子未返回候选（检查档位/余额/权重）');
+          toast('未返回候选着法', 4000);
+          return;
+        }
+        showHints = res.candidates;
+        draw();
+        var vb = viewBoard();
+        var who = vb.currentColor === 1 ? '黑' : '白';
+        var where = viewIdx >= 0 ? ('复盘第 ' + viewIdx + ' 手后的局面') : '实时局面';
+        $('analysis-text').textContent = where + ' · ' + who + '方行棋 · ' + describeCandidates(res) +
+          '\n棋盘上带序号的圆点是可选候选点（1 最强）；点圆点或下方候选行，看该点的后续下法。';
+        Viz.candidates($('cand-list'), res, size, selectCandidate, selectedCand);
+      })
+      .catch(function (e) { toast('分析失败：' + e.message, 4000); })
+      .then(function () { setBusy(false); });
+  }
+  function hint() { analyzePosition('智子云分析中…'); }
+  function analyzeHere() { analyzePosition('智子云分析当前局面…'); }
+
+  // 选中某个候选点 → 用它的 PV 在棋盘上摆出后续变化
+  function selectCandidate(c, i) {
+    if (!c) return;
+    selectedCand = i;
+    pvMoves = [];
+    var pv = (c.pv || []).slice(0, 12);
+    // pv 首手通常与候选点自身一致；确保从该点开始
+    var p0 = pv.length ? gtpToXY(pv[0], size) : { x: -1, y: -1 };
+    if (p0.x !== c.x || p0.y !== c.y) pv.unshift(c.move || (LETTERS[c.x] + (size - c.y)));
+    var color = viewBoard().currentColor; // 当前候选由行棋方落
+    pv.forEach(function (g, k) {
+      var p = gtpToXY(g, size);
+      var col = (k % 2 === 0) ? color : (color === 1 ? 2 : 1);
+      pvMoves.push({ x: p.x, y: p.y, color: col });
+    });
+    draw();
+    renderVariation(c, i);
+    Viz.candidates($('cand-list'), lastAnalysis, size, selectCandidate, selectedCand);
+  }
+  function renderVariation(c, i) {
+    var box = $('var-box'); if (!box) return;
+    if (!pvMoves.length) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    var coord = c.x >= 0 ? (LETTERS[c.x] + (size - c.y)) : '停一手';
+    $('var-title').textContent = '第 ' + (i + 1) + ' 选点 ' + coord + ' 的后续变化';
+    var html = '';
+    pvMoves.forEach(function (m, k) {
+      if (k) html += '<span class="pv-sep">→</span>';
+      if (m.x < 0) { html += '<span class="' + (m.color === 1 ? 'pv-b' : 'pv-w') + '">停</span>'; return; }
+      html += '<span class="' + (m.color === 1 ? 'pv-b' : 'pv-w') + '">' +
+        (m.color === 1 ? '黑' : '白') + LETTERS[m.x] + (size - m.y) + '</span>';
+    });
+    $('var-line').innerHTML = html;
+  }
+  function clearVariation() {
+    pvMoves = []; selectedCand = -1;
+    if ($('var-box')) $('var-box').style.display = 'none';
+  }
+
+  function review() {
+    if (busy) return;
+    if (!engine.moves.length) { toast('还没有可复盘的棋谱'); return; }
+    var seq = engine.moves.filter(function (m) { return !m.pass; });
+    if (!seq.length) { toast('还没有可复盘的着法'); return; }
+    // 复盘必须在实时模式（完整 engine）上逐手推进，先归位
+    if (viewIdx >= 0) gotoMove(-1);
+    switchTab('kifu'); // 分析结果 / 问题手列表都在棋谱页顶部，切过去才看得到
+    setBusy(true, '逐手分析中（每手 1000 次访问，较慢，热力图边算边出）…');
+    var n = Math.min(seq.length, 60); // 限制手数避免过长与过度扣费
+    var wrs = [], lossList = [], chain = Promise.resolve(), prevBlack = 0.5, failed = 0, done = 0;
+    // 边算边画：每分析完一手就把当前热力/曲线/列表刷出来，不用等整局跑完
+    function paintLive(finished) {
+      var vals = wrs.map(function (o) { return o.v; });
+      renderChart(vals, seq.length);
+      if (vals.length) { $('curve-wrap').style.display = ''; Viz.curve($('curve'), vals); }
+      badMoves = lossList.slice().sort(function (a, b) { return b.loss - a.loss; });
+      renderBadMoves();
+      Viz.heat($('heat-layer'), engine, badMoves); // 独立层已同步尺寸，不遮棋子
+      $('heat-legend').style.display = badMoves.length ? '' : 'none';
+      $('badmove-wrap').style.display = badMoves.length ? '' : 'none';
+      var head = finished
+        ? '复盘完成（每手 1000 次访问）：成功分析 ' + vals.length + ' 手' + (failed ? '，' + failed + ' 手无数据' : '') + '。'
+        : '复盘进行中 ' + done + '/' + n + ' 手（热力图与列表实时更新中）…';
+      $('analysis-text').textContent = head + '\n' +
+        '棋盘红/橙圈与下方列表为问题手（越靠前越严重）。点棋盘上的问题手圈或列表项，跳到该手之前并自动分析更好下法。\n' +
+        '共标记 ' + badMoves.length + ' 处待改进。';
+    }
+    for (var t = 1; t <= n; t++) {
+      (function (turn) {
+        chain = chain.then(function () {
+          var sub = seq.slice(0, turn);
+          var mover = sub[sub.length - 1];           // 刚下完的这一手
+          var color = mover.color === 1 ? 2 : 1;      // 下一手行棋方
+          return Zhizi.analyze({
+            size: size, komi: komi, rules: 'Chinese', moves: sub, color: color,
+            level: 3, maxVisits: 1000, waitMs: 60000
+          }).then(function (res) {
+            done++;
+            if (!res.ok || !res.candidates || !res.candidates.length) { failed++; paintLive(false); return; }
+            var c = res.candidates[0];
+            var w = c.winrate != null ? c.winrate : 0.5;
+            var black = color === 2 ? 1 - w : w; // 黑方视角
+            wrs.push({ v: black, moveNo: turn });
+            // 问题手：下棋方视角胜率相对上一手的下降（>0 为不利）
+            var delta = black - prevBlack;
+            var loss = mover.color === 1 ? -delta : delta; // 黑下降/白上升 = 下棋方变差
+            if (loss > 0.008 && mover.x >= 0) lossList.push({ x: mover.x, y: mover.y, loss: loss,
+              moveNo: turn, color: mover.color, coord: SGF.LETTERS[mover.x] + (size - mover.y) });
+            prevBlack = black;
+            paintLive(false); // 立刻把新出现的圈画到棋盘上
+          });
+        });
+      })(t);
+    }
+    chain.then(function () {
+      paintLive(true);
+      Viz.candidates($('cand-list'), null, size);
+      toast('复盘完成：标记 ' + badMoves.length + ' 处问题手');
+    }).catch(function (e) {
+      $('analysis-text').textContent = '复盘失败：' + e.message;
+      toast('复盘失败：' + e.message, 4000);
+    }).then(function () { setBusy(false); });
+  }
+
+  function renderChart(wrs, total) {
+    var box = $('chart'); box.innerHTML = '';
+    var show = wrs.slice(-40);
+    show.forEach(function (w) {
+      var bar = document.createElement('div'); bar.className = 'bar';
+      bar.style.height = Math.max(4, Math.round(w * 56)) + 'px';
+      bar.style.background = w >= 0.5 ? '#c0392b' : '#2b6cff';
+      box.appendChild(bar);
+    });
+  }
+
+  // 问题手列表：按损失从大到小，点任一项跳到该手
+  function renderBadMoves() {
+    var box = $('badmove-list'); if (!box) return;
+    box.innerHTML = '';
+    badMoves.slice(0, 20).forEach(function (b) {
+      var row = document.createElement('div'); row.className = 'badmove-item';
+      var sev = b.loss > 0.1 ? '重' : (b.loss > 0.05 ? '中' : '轻');
+      var cls = b.loss > 0.1 ? 'sev3' : (b.loss > 0.05 ? 'sev2' : 'sev1');
+      row.innerHTML = '<span class="bm-no">第' + b.moveNo + '手</span>' +
+        '<span class="bm-coord">' + b.coord + '</span>' +
+        '<span class="bm-color">' + (b.color === 1 ? '黑' : '白') + '</span>' +
+        '<span class="bm-sev ' + cls + '">' + sev + '</span>' +
+        '<span class="bm-loss">-' + (b.loss * 100).toFixed(1) + '%</span>';
+      row.title = '点击跳到第 ' + b.moveNo + ' 手';
+      row.onclick = function () { gotoMove(b.moveNo); };
+      box.appendChild(row);
+    });
+  }
+
+  // ---------- 事件绑定 ----------
+  function bind(id, fn) {
+    var el = $(id);
+    if (!el) return;
+    var last = 0;
+    function go(e) {
+      var now = Date.now();
+      if (el.type === 'button' && now - (el._last || 0) < 250) return;
+      el._last = now;
+      fn(e);
+    }
+    el.addEventListener('click', go);
+  }
+
+  bind('btn-new', function () { newGame(); });
+  bind('btn-undo', function () {
+    if (viewIdx >= 0) gotoMove(-1);
+    engine.undo(); showHints = []; refreshUI(); saveCurrent();
+  });
+  bind('btn-pass', function () {
+    if (viewIdx >= 0) gotoMove(-1);
+    engine.pass(); showHints = []; refreshUI(); saveCurrent();
+  });
+  bind('btn-ai', function () { aiMove(); });
+  bind('btn-hint', function () { hint(); });
+  bind('btn-review', function () { review(); });
+  // 棋谱导航
+  bind('nav-first', function () { gotoMove(0); });
+  bind('nav-prev', function () { gotoMove((viewIdx < 0 ? allMoves.length : viewIdx) - 1); });
+  bind('nav-next', function () { gotoMove((viewIdx < 0 ? allMoves.length : viewIdx) + 1); });
+  bind('nav-last', function () { gotoMove(allMoves.length); });
+  bind('nav-live', function () { gotoMove(-1); });
+  bind('nav-here', function () { analyzeHere(); });
+  bind('var-clear', function () { clearVariation(); draw(); Viz.candidates($('cand-list'), lastAnalysis, size, selectCandidate, selectedCand); });
+  $('nav-range').addEventListener('input', function () { gotoMove(parseInt(this.value, 10)); });
+  $('rng-level').addEventListener('input', function () { $('lbl-level').textContent = this.value; });
+  $('sel-size').addEventListener('change', function () { newGame(parseInt(this.value, 10)); });
+
+  // tabs
+  document.querySelectorAll('.tab').forEach(function (t) {
+    t.addEventListener('click', function () { switchTab(t.getAttribute('data-tab')); });
+  });
+
+  // kifu
+  bind('btn-save', function () { saveCurrent(); toast('棋谱已保存'); });
+  bind('btn-import', function () { $('file-sgf').click(); });
+  $('file-sgf').addEventListener('change', function () {
+    var f = this.files && this.files[0]; if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var k = Ku.importSgf(String(reader.result), f.name.replace(/\.(sgf|txt)$/i, ''));
+        renderKifuList(); loadKifu(k.id); toast('导入成功');
+      } catch (e) { toast('导入失败：' + e.message); }
+    };
+    reader.readAsText(f);
+  });
+  bind('btn-export', function () {
+    if (!currentKifuId) { toast('先保存或载入一份棋谱'); return; }
+    var sgf = Ku.exportSgf(currentKifuId);
+    var blob = new Blob([sgf], { type: 'application/x-go-sgf' });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = (Ku.get(currentKifuId) || {}).name + '.sgf'; a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+    toast('SGF 已导出');
+  });
+  bind('btn-import-text', function () { $('modal').style.display = 'flex'; });
+  bind('modal-close', function () { $('modal').style.display = 'none'; });
+  bind('modal-import', function () {
+    var text = $('sgf-text').value;
+    if (!text.trim()) { toast('请先粘贴 SGF'); return; }
+    try {
+      var k = Ku.importSgf(text, '导入棋谱 ' + new Date().toLocaleDateString('zh-CN'));
+      renderKifuList(); loadKifu(k.id); $('modal').style.display = 'none'; $('sgf-text').value = '';
+      toast('导入成功');
+    } catch (e) { toast('导入失败：' + e.message); }
+  });
+  bind('btn-seed', function () {
+    var n = Ku.seedExamples(); renderKifuList();
+    toast(n ? ('已载入 ' + n + ' 个示例棋谱') : '示例棋谱已在列表中');
+  });
+  bind('btn-clearheat', function () {
+    Viz.clearHeat($('heat-layer')); $('heat-legend').style.display = 'none';
+    $('curve-wrap').style.display = 'none'; $('badmove-wrap').style.display = 'none';
+    badMoves = []; $('badmove-list').innerHTML = '';
+  });
+
+  // ---------- 野狐抓谱 ----------
+  bind('btn-fox', function () {
+    var nick = $('fox-nick').value.trim();
+    if (!nick) { toast('请填写野狐昵称'); return; }
+    var box = $('fox-result');
+    box.innerHTML = '<div class="kifu-sub">正在查询「' + nick + '」…</div>';
+    Fox.fetchGames(nick, 20).then(function (data) {
+      if (!data.games.length) { box.innerHTML = '<div class="kifu-sub">「' + data.username + '」最近没有公开对局</div>'; return; }
+      box.innerHTML = '<div class="kifu-sub">找到 ' + data.games.length + ' 局（' + data.username + '），点导入：</div>';
+      data.games.forEach(function (g) {
+        var row = document.createElement('div'); row.className = 'fox-item';
+        row.innerHTML = '<span class="fox-meta">' + escapeHtml(g.date.slice(5)) + ' · ' + escapeHtml(g.black) +
+          ' vs ' + escapeHtml(g.white) + ' · ' + escapeHtml(g.result) + ' · ' + g.moves + '手</span>';
+        var btn = document.createElement('button'); btn.className = 'btn'; btn.textContent = '导入';
+        btn.onclick = function () {
+          btn.disabled = true; btn.textContent = '…';
+          Fox.fetchSgf(g.chessid).then(function (sgf) {
+            var name = '野狐·' + g.black + 'vs' + g.white + '·' + g.date.slice(5);
+            var k = Ku.importSgf(sgf, name);
+            renderKifuList(); loadKifu(k.id);
+            toast('已导入：' + name); switchTab('play');
+          }).catch(function (e) { btn.disabled = false; btn.textContent = '导入'; toast('取棋谱失败：' + e.message, 4000); });
+        };
+        row.appendChild(btn); box.appendChild(row);
+      });
+    }).catch(function (e) {
+      box.innerHTML = ''; toast('抓谱失败：' + e.message, 5000);
+    });
+  });
+
+  // ---------- 棋盘同步（拍照识别）----------
+  function applyScanResult(res) {
+    if (!res || !res.points || !res.points.length) { toast('未识别到棋子，请重拍或手动落子'); return; }
+    var msg = '识别到 ' + res.points.length + ' 枚棋子。请核对：确认将按此结果开新局并落子。';
+    if (!confirm(msg)) return;
+    var sz = res.size || size;
+    newGame(sz, sz === 19 ? 7.5 : 6.5);
+    var failed = 0;
+    res.points.forEach(function (p) {
+      if (p.x < 0 || p.y < 0 || p.x >= sz || p.y >= sz) { failed++; return; }
+      var r = engine.play(p.x, p.y, p.color);
+      if (!r.ok) failed++;
+    });
+    refreshUI(); saveCurrent();
+    toast('已落子 ' + (res.points.length - failed) + ' 枚' + (failed ? '，跳过 ' + failed + ' 处冲突' : '') +
+      (res.mock ? '（示例数据）' : '，请逐子核对'));
+    switchTab('play');
+  }
+  // ---------- 棋盘同步（斜拍透视校正）----------
+  var scanCorners = [], scanResult = null, scanBaseImg = null;
+  var CORNER_LABELS = ['左上角', '右上角', '右下角', '左下角'];
+  function updateScanGuide() {
+    var n = scanCorners.length;
+    $('scan-title').textContent = n < 4
+      ? '棋盘四角标定 · 第 ' + (n + 1) + '/4 步：点' + CORNER_LABELS[n]
+      : '四角已就绪 · 点「校正并识别」';
+    $('scan-rectify').disabled = n < 4;
+    var box = $('scan-marks'); box.innerHTML = '';
+    scanCorners.forEach(function (p, i) {
+      var dot = document.createElement('div');
+      dot.className = 'scan-dot';
+      dot.style.left = p.dx + 'px'; dot.style.top = p.dy + 'px';
+      dot.textContent = String(i + 1);
+      box.appendChild(dot);
+    });
+  }
+
+  bind('btn-scan', function () { $('file-scan').click(); });
+  $('file-scan').addEventListener('change', function () {
+    var f = this.files && this.files[0]; if (!f) return;
+    var input = this, url = URL.createObjectURL(f), img = new Image();
+    img.onload = function () {
+      try {
+        var p = BoardScan.prepare(img);
+        var cv = $('scan-canvas');
+        cv.width = p.w; cv.height = p.h;
+        cv.getContext('2d').drawImage(img, 0, 0, p.w, p.h);
+        scanCorners = []; scanResult = null; scanBaseImg = null;
+        $('scan-result').style.display = 'none';
+        updateScanGuide();
+        $('scan-modal').style.display = 'flex';
+      } catch (e) { toast('图片处理失败：' + e.message, 4000); }
+      finally { URL.revokeObjectURL(url); input.value = ''; }
+    };
+    img.onerror = function () { toast('图片读取失败'); URL.revokeObjectURL(url); input.value = ''; };
+    img.src = url;
+  });
+
+  $('scan-canvas').addEventListener('click', function (e) {
+    if (scanCorners.length >= 4 || $('scan-result').style.display !== 'none') return;
+    var rb = this.getBoundingClientRect(); if (!rb.width || !rb.height) return;
+    var dx = e.clientX - rb.left, dy = e.clientY - rb.top;
+    scanCorners.push({
+      x: Math.round(dx * this.width / rb.width),
+      y: Math.round(dy * this.height / rb.height),
+      dx: dx, dy: dy
+    });
+    updateScanGuide();
+  });
+
+  bind('scan-reset', function () {
+    scanCorners = []; $('scan-result').style.display = 'none'; updateScanGuide();
+  });
+  bind('scan-close', function () { $('scan-modal').style.display = 'none'; });
+  bind('scan-back', function () { $('scan-result').style.display = 'none'; });
+
+  bind('scan-rectify', function () {
+    try {
+      scanResult = BoardScan.rectify(scanCorners, size);
+      var rc = $('rect-canvas');
+      rc.width = scanResult.rect.w; rc.height = scanResult.rect.h;
+      var base = new Image();
+      base.onload = function () { scanBaseImg = base; drawRectOverlay(); };
+      base.src = scanResult.rect.dataUrl;
+      $('scan-count').textContent = '识别到 ' + scanResult.points.length + ' 枚棋子（背景亮度 ' +
+        scanResult.bg + '）。点预览图交叉点可修正。';
+      $('scan-result').style.display = '';
+    } catch (e) { toast('校正失败：' + e.message, 4000); }
+  });
+
+  function drawRectOverlay() {
+    if (!scanResult || !scanBaseImg) return;
+    var rc = $('rect-canvas'), ctx = rc.getContext('2d');
+    ctx.clearRect(0, 0, rc.width, rc.height);
+    ctx.drawImage(scanBaseImg, 0, 0, rc.width, rc.height);
+    var g = scanResult.grid;
+    scanResult.points.forEach(function (p) {
+      ctx.beginPath();
+      ctx.arc(g.margin + p.x * g.cell, g.margin + p.y * g.cell, g.cell * 0.42, 0, Math.PI * 2);
+      ctx.lineWidth = 2; ctx.strokeStyle = p.color === 1 ? '#e53935' : '#00acc1'; ctx.stroke();
+    });
+  }
+
+  $('rect-canvas').addEventListener('click', function (e) {
+    if (!scanResult || !scanResult.grid) return;
+    var rb = this.getBoundingClientRect(); if (!rb.width || !rb.height) return;
+    var u = (e.clientX - rb.left) * this.width / rb.width;
+    var v = (e.clientY - rb.top) * this.height / rb.height;
+    var g = scanResult.grid;
+    var i = Math.round((u - g.margin) / g.cell), j = Math.round((v - g.margin) / g.cell);
+    if (i < 0 || j < 0 || i >= size || j >= size) return;
+    var idx = -1;
+    for (var k = 0; k < scanResult.points.length; k++) {
+      if (scanResult.points[k].x === i && scanResult.points[k].y === j) { idx = k; break; }
+    }
+    if (idx < 0) scanResult.points.push({ x: i, y: j, color: 1, conf: 1 });
+    else if (scanResult.points[idx].color === 1) scanResult.points[idx].color = 2;
+    else scanResult.points.splice(idx, 1);
+    drawRectOverlay();
+    $('scan-count').textContent = '识别到 ' + scanResult.points.length + ' 枚棋子。点交叉点可继续修正。';
+  });
+
+  bind('scan-apply', function () {
+    $('scan-modal').style.display = 'none';
+    applyScanResult(scanResult);
+  });
+
+  bind('btn-scan-demo', function () {
+    applyScanResult(BoardScan.demo(Math.min(size, 9)));
+  });
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+    });
+  }
+
+  // 云设置
+  function refreshCloud() {
+    var btn = $('btn-cloud'), st = $('cloud-status');
+    if (Zhizi.isMock()) { btn.textContent = '模拟模式'; btn.className = 'cloud-btn mock'; st.textContent = '模拟模式（无需账号）'; }
+    else if (Zhizi.getProvider() === 'custom') {
+      var ok = Zhizi.isCustomWsValid();
+      btn.textContent = ok ? '自建算力' : 'WSS 未设'; btn.className = ok ? 'cloud-btn on' : 'cloud-btn';
+      st.textContent = ok ? ('自建算力：' + Zhizi.getCustomWs()) : '请填写有效的 wss:// 地址';
+    }
+    else if (Zhizi.isLoggedIn()) { btn.textContent = '已连接智子'; btn.className = 'cloud-btn on'; st.textContent = '智子云已登录' + (Zhizi.getRemember() ? '（记住）' : '（本次会话）'); }
+    else { btn.textContent = '未连接'; btn.className = 'cloud-btn'; st.textContent = '未登录（点下方登录；或开模拟模式）'; }
+  }
+  bind('btn-cloud', function () { switchTab('settings'); });
+  bind('btn-login', function () {
+    var id = $('cloud-id').value.trim(), pwd = $('cloud-pwd').value;
+    if (!id || !pwd) { toast('请填写账号和密码'); return; }
+    toast('登录中…');
+    Zhizi.loginPassword(id, pwd).then(function () { refreshCloud(); toast('登录成功'); })
+      .catch(function (e) { toast('登录失败：' + e.message, 4000); });
+  });
+  bind('btn-sendcode', function () {
+    var id = $('cloud-id').value.trim(); if (!id) { toast('请填写手机号/邮箱'); return; }
+    Zhizi.sendCode(id).then(function () { toast('验证码已发送'); }).catch(function (e) { toast('发送失败：' + e.message); });
+  });
+  bind('btn-fastlogin', function () {
+    var id = $('cloud-id').value.trim(), code = $('cloud-code').value.trim();
+    if (!id || !code) { toast('请填写账号和验证码'); return; }
+    Zhizi.loginCode(id, code).then(function () { refreshCloud(); toast('登录成功'); })
+      .catch(function (e) { toast('登录失败：' + e.message, 4000); });
+  });
+  bind('btn-mock', function () {
+    Zhizi.setMock(!Zhizi.isMock());
+    $('btn-mock').textContent = Zhizi.isMock() ? '关闭模拟' : '模拟模式';
+    refreshCloud(); toast(Zhizi.isMock() ? '模拟模式已开启' : '模拟模式已关闭');
+  });
+  bind('btn-logout', function () {
+    Zhizi.logout();
+    // 退出登录保留账号密码（下次可一键重登），仅清 token；想彻底清除需关掉自动登录并清字段
+    refreshCloud(); toast('已退出（账号密码仍保留）');
+  });
+  if ($('chk-autologin')) {
+    $('chk-autologin').addEventListener('change', function () {
+      Zhizi.setAutoLogin(this.checked);
+      toast(this.checked ? '账号密码将常驻并启动自动登录' : '已关闭自动登录');
+    });
+  }
+  // 账号/密码输入框改动即保存到本机（即便不点登录，下次打开也在）
+  ['cloud-id', 'cloud-pwd'].forEach(function (id) {
+    var el = $(id); if (!el) return;
+    el.addEventListener('change', function () {
+      Zhizi.saveAccount($('cloud-id').value.trim(), $('cloud-pwd').value);
+    });
+  });
+  bind('btn-saveargs', function () { Zhizi.setArgs($('inp-args').value.trim()); toast('参数已保存（手动覆盖组合）'); });
+  bind('btn-diag', function () {
+    var d = Zhizi.diagnose();
+    var lines = [
+      '连接就绪：' + (d.ready ? '是' : '否'),
+      '已登录：' + (d.token ? '是' : '否'),
+      '算力来源：' + (d.provider === 'custom' ? '自建 WSS' : '智子云'),
+      '当前参数：' + d.args,
+      '最近错误：' + (d.lastError || '无')
+    ];
+    if (d.stderr) lines.push('引擎 stderr：' + d.stderr.slice(-300));
+    if (d.lines && d.lines.length) lines.push('GTP 输出（末 ' + d.lines.length + ' 行）：\n' + d.lines.join('\n'));
+    else lines.push('GTP 输出：空（若如此仍超时，多为引擎未启动/余额不足）');
+    $('diag-out').textContent = lines.join('\n');
+    $('diag-box').style.display = 'block';
+  });
+  bind('diag-close', function () { $('diag-box').style.display = 'none'; });
+  function syncArgs() { $('inp-args').value = Zhizi.getArgs(); }
+  $('sel-gpu').addEventListener('change', function () {
+    Zhizi.setGpu(this.value); syncArgs();
+    toast('算力档位已切换为 ' + this.value + '，下次分析生效');
+  });
+  $('sel-model').addEventListener('change', function () {
+    Zhizi.setModel(this.value); syncArgs();
+    toast('模型已切换为 ' + this.value + '，下次分析生效');
+  });
+  $('sel-backend').addEventListener('change', function () {
+    Zhizi.setBackend(this.value); syncArgs();
+    toast('引擎后端已切换为 ' + this.value + '，下次分析生效');
+  });
+  $('chk-remember').addEventListener('change', function () {
+    Zhizi.setRemember(this.checked);
+    toast(this.checked ? '已开启记住登录' : '已关闭记住登录（下次需重新登录）');
+  });
+  $('sel-provider').addEventListener('change', function () {
+    var custom = this.value === 'custom';
+    Zhizi.setProvider(this.value);
+    $('custom-ws-box').style.display = custom ? '' : 'none';
+    $('zhizi-login-box').style.display = custom ? 'none' : '';
+    $('zhizi-plan-box').style.display = custom ? 'none' : '';
+    refreshCloud();
+    toast(custom ? '已切到自建算力（KataGo WSS）' : '已切到智子云');
+  });
+  $('inp-customws').addEventListener('change', function () {
+    Zhizi.setCustomWs(this.value);
+    toast(Zhizi.isCustomWsValid() ? 'WSS 地址已保存' : 'WSS 地址格式可能不对');
+  });
+
+  // ---------- 启动 ----------
+  function init() {
+    $('inp-args').value = Zhizi.getArgs();
+    $('sel-gpu').value = Zhizi.getGpu();
+    $('sel-model').value = Zhizi.getModel();
+    $('sel-backend').value = Zhizi.getBackend();
+    $('chk-remember').checked = Zhizi.getRemember();
+    if ($('chk-autologin')) $('chk-autologin').checked = Zhizi.getAutoLogin();
+    if ($('cloud-id')) $('cloud-id').value = Zhizi.getAccountId();
+    if ($('cloud-pwd')) $('cloud-pwd').value = Zhizi.getAccountPwd();
+    $('sel-provider').value = Zhizi.getProvider();
+    $('inp-customws').value = Zhizi.getCustomWs();
+    var custom = Zhizi.getProvider() === 'custom';
+    $('custom-ws-box').style.display = custom ? '' : 'none';
+    $('zhizi-login-box').style.display = custom ? 'none' : '';
+    $('zhizi-plan-box').style.display = custom ? 'none' : '';
+    $('btn-mock').textContent = Zhizi.isMock() ? '关闭模拟' : '模拟模式';
+    refreshCloud();
+    // 启动自动登录：账号密码常驻且未登录时，静默重新登录
+    if (Zhizi.getAutoLogin() && !Zhizi.isLoggedIn() && Zhizi.getAccountId() && Zhizi.getAccountPwd()) {
+      toast('正在自动登录…', 4000);
+      Zhizi.autoLogin().then(function (ok) {
+        refreshCloud();
+        toast(ok ? '已自动登录智子云' : '自动登录失败，请到设置页检查账号密码');
+      });
+    }
+    renderKifuList();
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+    newGame(19, 7.5);
+    updateNav();
+  }
+  init();
+
+  // 供自动化测试
+  window.__App = {
+    engine: function () { return engine; },
+    newGame: newGame, aiMove: aiMove, hint: hint, review: review,
+    loadKifu: loadKifu, saveCurrent: saveCurrent
+  };
+})();

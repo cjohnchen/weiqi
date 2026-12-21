@@ -1,0 +1,10 @@
+# 构建产物 / 签名密钥 / 打包文件不入库
+*.apk
+*.zip
+*.keystore
+*.jks
+*.idsig
+*.idsig
+build/
+dist/
+.DS_Store

@@ -31,6 +31,7 @@
   var viewIdx = -1;
   var gameSetup = [];
   var badMoves = [];   // 复盘问题手 [{x,y,loss,moveNo,color}]
+  var showTrueNext = false; // 是否显示「真正的下一手」金色三角（与 AI 候选对比）
   var canvas = document.getElementById('board');
   var ctx = canvas.getContext('2d');
 
@@ -235,6 +236,24 @@
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(String(pi + 1), vx, vy + 0.5);
       });
+    }
+    // 真正的下一手：金色三角，尖端指向棋谱里实际要下的交叉点，与 AI 候选（中文序号圈）现场对比。
+    // 仅在复盘中间手（0 <= viewIdx < total）显示；实时模式与终局没有「下一手」，不画。
+    if (showTrueNext && viewIdx >= 0 && viewIdx < allMoves.length) {
+      var nm = allMoves[viewIdx];
+      if (nm && nm.x >= 0 && nm.y >= 0 && nm.x < n && nm.y < n) {
+        var gx = pad + nm.x * step, gy = pad + nm.y * step;
+        // 三角置于落点上方，尖端朝下指向落点；底边高于候选序号圆，避免遮挡中文数字
+        var tw = R * 0.62, top = gy - R * 1.65, tip = gy - R * 0.78;
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(gx - tw, top); ctx.lineTo(gx + tw, top); ctx.lineTo(gx, tip);
+        ctx.closePath();
+        ctx.fillStyle = '#f5a623'; ctx.fill();
+        ctx.lineWidth = Math.max(1.6, W / 280); ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
@@ -850,6 +869,18 @@
   bind('nav-last', function () { gotoMove(allMoves.length); });
   bind('nav-live', function () { gotoMove(-1); });
   bind('nav-here', function () { analyzeHere(); });
+  bind('btn-truenext', function () {
+    showTrueNext = !showTrueNext;
+    var b = $('btn-truenext');
+    b.classList.toggle('on', showTrueNext);
+    b.setAttribute('aria-pressed', showTrueNext ? 'true' : 'false');
+    draw();
+    if (showTrueNext) {
+      toast(viewIdx < 0 || viewIdx >= allMoves.length
+        ? '已开启：翻到棋谱中间手即显示金色三角（实战下一手）'
+        : '金色三角＝棋谱里真正的下一手，正在与 AI 候选现场对比', 2600);
+    }
+  });
   bind('var-clear', function () { clearVariation(); draw(); Viz.candidates($('cand-list'), lastAnalysis, size, pickCandidate, selectedCand); });
   $('nav-range').addEventListener('input', function () { gotoMove(parseInt(this.value, 10)); });
   $('rng-level').addEventListener('input', function () { $('lbl-level').textContent = this.value; });

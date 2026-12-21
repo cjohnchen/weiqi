@@ -12,6 +12,7 @@
   var showHints = [];       // 当前局面的候选点（完整数据）；棋盘只画前 6 个
   var selectedCand = -1;    // 当前选中看后续的候选下标
   var pvMoves = [];         // 选中候选的后续变化（半透明棋子）
+  var pickSeq = 0;          // 用户点选候选的代号：在途分析返回时据此判断是否清掉用户刚选的变化
   var lastAnalysis = null;
   var busy = false;
   var CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十']; // 棋盘候选点中文序号
@@ -176,9 +177,21 @@
   }
 
   function onBoardTap(e) {
-    if (busy) { toast('AI 正在思考…'); return; }
     var p = eventPos(e);
     if (p.x < 0 || p.y < 0 || p.x >= size || p.y >= size) return;
+    // 复盘浏览时，点候选点＝选中看后续变化：纯查看动作，后台分析进行中也允许
+    if (viewIdx >= 0) {
+      var tapN = Math.min(showHints.length, 5);
+      for (var ci = 0; ci < tapN; ci++) {
+        var ch = showHints[ci];
+        if (ch && ch.x >= 0 && ch.x === p.x && ch.y === p.y) {
+          selectCandidate(ch, ci);
+          toast('第 ' + (ci + 1) + ' 选点：' + (LETTERS[ch.x] + (size - ch.y)) + '，已显示后续变化', 1600);
+          return;
+        }
+      }
+    }
+    if (busy) { toast('AI 正在思考…'); return; }
     // 问题手热力点可直接点击：跳到该手之前，看看当时更好的下法
     // 热力层 pointer-events:none，点击穿透到棋盘，因此在这里按坐标命中
     // 仅在热力图可见时命中，避免影响正常对弈落子
@@ -193,18 +206,6 @@
             clearTimeout(reviewTimer); analyzeHere();
           }
           toast('第 ' + bm.moveNo + ' 手问题手，已回到该手前，正在分析更好下法', 2400);
-          return;
-        }
-      }
-    }
-    // 复盘浏览时，点候选点＝选中看后续变化（不打断实时落子）
-    if (viewIdx >= 0) {
-      var tapN = Math.min(showHints.length, 5);
-      for (var ci = 0; ci < tapN; ci++) {
-        var ch = showHints[ci];
-        if (ch && ch.x >= 0 && ch.x === p.x && ch.y === p.y) {
-          selectCandidate(ch, ci);
-          toast('第 ' + (ci + 1) + ' 选点：' + (LETTERS[ch.x] + (size - ch.y)) + '，已显示后续变化', 1600);
           return;
         }
       }
@@ -261,6 +262,12 @@
     else { viewIdx = Math.max(0, Math.min(total, idx)); }
     showHints = []; clearVariation();
     analysisSeq++; // 作废任何在途分析，避免旧结果落到新局面
+    // 旧局面的候选列表立即作废，避免新分析还没返回时误点旧候选（变化随后被新结果清掉）
+    if ($('cand-list')) {
+      var ar = $('chk-autoreview');
+      if (viewIdx >= 0 && ar && ar.checked) $('cand-list').innerHTML = '<div class="tip" style="padding:4px 0">正在分析当前局面…</div>';
+      else Viz.candidates($('cand-list'), null, size);
+    }
     refreshUI();
     scheduleAutoReview(); // 复盘浏览且开关开启时，自动分析当前局面（防抖）
   }
@@ -444,12 +451,14 @@
   function analyzePosition(label) {
     if (busy) return;
     var seq = ++analysisSeq;
+    var pickAtStart = pickSeq;
     setBusy(true, label || '智子云分析中…');
     Zhizi.analyze(ctxForPosition())
       .then(function (res) {
         if (seq !== analysisSeq) return; // 过期结果（用户已翻到别的手），丢弃，避免覆盖新局面
         lastAnalysis = res;
-        clearVariation();
+        // 分析在途期间用户已点选候选看变化时，保留其变化；否则清掉旧变化
+        if (pickSeq === pickAtStart) clearVariation();
         if (!res.ok || !res.candidates || !res.candidates.length) {
           showHints = []; draw();
           Viz.candidates($('cand-list'), null, size);
@@ -464,7 +473,7 @@
         var where = viewIdx >= 0 ? ('复盘第 ' + viewIdx + ' 手后的局面') : '实时局面';
         $('analysis-text').textContent = where + ' · ' + who + '方行棋 · ' + describeCandidates(res) +
           '\n棋盘上带序号的圆点是可选候选点（1 最强）；点圆点或下方候选行，看该点的后续下法。';
-        Viz.candidates($('cand-list'), res, size, selectCandidate, selectedCand);
+        Viz.candidates($('cand-list'), res, size, pickCandidate, selectedCand);
       })
       .catch(function (e) { toast('分析失败：' + e.message, 4000); })
       .then(function () { setBusy(false); });
@@ -475,6 +484,7 @@
   // 选中某个候选点 → 用它的 PV 在棋盘上摆出后续变化
   function selectCandidate(c, i) {
     if (!c) return;
+    pickSeq++;
     selectedCand = i;
     pvMoves = [];
     var pv = (c.pv || []).slice(0, 12);
@@ -489,7 +499,18 @@
     });
     draw();
     renderVariation(c, i);
-    Viz.candidates($('cand-list'), lastAnalysis, size, selectCandidate, selectedCand);
+    Viz.candidates($('cand-list'), lastAnalysis, size, pickCandidate, selectedCand);
+  }
+  // 从候选列表点选：候选列表在「棋谱」页、棋盘在页面顶部，棋盘若滚出视野就滚回去，
+  // 保证点完候选能直接看到棋盘上的变化图
+  function pickCandidate(c, i) {
+    selectCandidate(c, i);
+    var r = canvas.getBoundingClientRect();
+    var vh = window.innerHeight || document.documentElement.clientHeight;
+    if (r.top < 0 || r.bottom > vh) {
+      try { canvas.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+      catch (e) { canvas.scrollIntoView(false); }
+    }
   }
   function renderVariation(c, i) {
     var box = $('var-box'); if (!box) return;
@@ -639,7 +660,7 @@
   bind('nav-last', function () { gotoMove(allMoves.length); });
   bind('nav-live', function () { gotoMove(-1); });
   bind('nav-here', function () { analyzeHere(); });
-  bind('var-clear', function () { clearVariation(); draw(); Viz.candidates($('cand-list'), lastAnalysis, size, selectCandidate, selectedCand); });
+  bind('var-clear', function () { clearVariation(); draw(); Viz.candidates($('cand-list'), lastAnalysis, size, pickCandidate, selectedCand); });
   $('nav-range').addEventListener('input', function () { gotoMove(parseInt(this.value, 10)); });
   $('rng-level').addEventListener('input', function () { $('lbl-level').textContent = this.value; });
   $('sel-size').addEventListener('change', function () { newGame(parseInt(this.value, 10)); });

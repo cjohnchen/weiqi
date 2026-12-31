@@ -1219,13 +1219,48 @@
       var base = new Image();
       base.onload = function () { scanBaseImg = base; drawRectOverlay(); };
       base.src = scanResult.rect.dataUrl;
-      var lowN = scanResult.points.filter(function (p) { return p.conf != null && p.conf < 0.45; }).length;
-      $('scan-count').textContent = '识别到 ' + scanResult.points.length + ' 枚棋子（背景亮度 ' +
-        scanResult.bg + '）。红/蓝圈＝黑/白子，黄圈＝把握不大请重点核对' + (lowN ? '（黄圈 ' + lowN + ' 处）' : '') +
-        '；点预览图交叉点可修正。';
+      updateScanCount();
       $('scan-result').style.display = '';
     } catch (e) { toast('校正失败：' + e.message, 4000); }
   });
+
+  function updateScanCount() {
+    if (!scanResult) return;
+    var lowN = scanResult.points.filter(function (p) { return p.conf != null && p.conf < 0.45; }).length;
+    $('scan-count').textContent = '识别到 ' + scanResult.points.length + ' 枚棋子（背景亮度 ' +
+      scanResult.bg + '）。红/蓝圈＝黑/白子，黄圈＝把握不大请重点核对' + (lowN ? '（黄圈 ' + lowN + ' 处）' : '') +
+      '；点预览图交叉点可修正，网格没对齐可用下面按钮微调。';
+  }
+  // 用当前网格重新采样（网格微调后调用）
+  function resampleScan() {
+    if (!scanResult || !scanBaseImg || !scanResult.grid) return;
+    var cv = document.createElement('canvas');
+    cv.width = scanResult.rect.w; cv.height = scanResult.rect.h;
+    cv.getContext('2d').drawImage(scanBaseImg, 0, 0);
+    var g = scanResult.grid;
+    var r = BoardScan.sample(cv, size, { mx: g.mx, my: g.my, cx: g.cx, cy: g.cy });
+    scanResult.points = r.points; scanResult.grid = r.grid; scanResult.bg = r.bg;
+    drawRectOverlay();
+    updateScanCount();
+  }
+  function nudgeGrid(dx, dy, scale) {
+    if (!scanResult || !scanResult.grid) return;
+    var g = scanResult.grid;
+    if (scale && scale !== 1) {
+      var cx0 = g.mx + 9 * g.cx, cy0 = g.my + 9 * g.cy;
+      g.cx *= scale; g.cy *= scale;
+      g.mx = cx0 - 9 * g.cx; g.my = cy0 - 9 * g.cy;
+    }
+    g.mx += (dx || 0) * g.cx * 0.25;
+    g.my += (dy || 0) * g.cy * 0.25;
+    resampleScan();
+  }
+  bind('grid-left', function () { nudgeGrid(-1, 0, 1); });
+  bind('grid-right', function () { nudgeGrid(1, 0, 1); });
+  bind('grid-up', function () { nudgeGrid(0, -1, 1); });
+  bind('grid-down', function () { nudgeGrid(0, 1, 1); });
+  bind('grid-bigger', function () { nudgeGrid(0, 0, 1.02); });
+  bind('grid-smaller', function () { nudgeGrid(0, 0, 1 / 1.02); });
 
   function drawRectOverlay() {
     if (!scanResult || !scanBaseImg) return;

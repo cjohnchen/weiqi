@@ -187,3 +187,7 @@ canvas { display: block; width: 100%; height: auto; touch-action: manipulation; 
 /* 棋盘上方黑白双方棋手名 */
 .player { min-width: 0; max-width: 48%; }
 .pname { font-size: 12px; color: var(--text); max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 识别预览：网格微调按钮 */
+.grid-nudge { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.grid-nudge .nav-btn { padding: 3px 9px; font-size: 13px; }

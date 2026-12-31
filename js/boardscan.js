@@ -210,7 +210,8 @@
   }
 
   // 在校正后的正视图上按 size×size 自动对齐网格并采样交叉点
-  function sample(rect, size) {
+  // gridIn 可选：{mx,my,cx,cy} 给定时不再自动对齐，直接按给定网格采样（手动微调用）
+  function sample(rect, size, gridIn) {
     var W = rect.width, HH = rect.height;
     var d = rect.getContext('2d').getImageData(0, 0, W, HH).data;
     var N = Math.min(W, HH);
@@ -222,21 +223,26 @@
     for (var i = 0, p = 0; i < W * HH; i++, p += 4) {
       gray[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
     }
-    var profX = lineProfile(gray, W, HH, true);
-    var profY = lineProfile(gray, W, HH, false);
-    var fitX = fitAxis(profX, W, size, defMargin, defCell, 0);
-    var fitY = fitAxis(profY, HH, size, defMargin, defCell, 0);
-    // 棋盘是方的，两个方向间距必须接近；若不一致，用分数高的一轴作为共同间距重搜另一轴
-    if (fitX.cell / fitY.cell > 1.12 || fitY.cell / fitX.cell > 1.12) {
-      if (fitX.score >= fitY.score) {
-        fitY = fitAxis(profY, HH, size, defMargin, defCell, fitX.cell);
-        fitX = fitAxis(profX, W, size, defMargin, defCell, fitY.cell);
-      } else {
-        fitX = fitAxis(profX, W, size, defMargin, defCell, fitY.cell);
-        fitY = fitAxis(profY, HH, size, defMargin, defCell, fitX.cell);
+    var mx, my, cx, cy;
+    if (gridIn && gridIn.cx) {
+      mx = gridIn.mx; my = gridIn.my; cx = gridIn.cx; cy = gridIn.cy;
+    } else {
+      var profX = lineProfile(gray, W, HH, true);
+      var profY = lineProfile(gray, W, HH, false);
+      var fitX = fitAxis(profX, W, size, defMargin, defCell, 0);
+      var fitY = fitAxis(profY, HH, size, defMargin, defCell, 0);
+      // 棋盘是方的，两个方向间距必须接近；若不一致，用分数高的一轴作为共同间距重搜另一轴
+      if (fitX.cell / fitY.cell > 1.12 || fitY.cell / fitX.cell > 1.12) {
+        if (fitX.score >= fitY.score) {
+          fitY = fitAxis(profY, HH, size, defMargin, defCell, fitX.cell);
+          fitX = fitAxis(profX, W, size, defMargin, defCell, fitY.cell);
+        } else {
+          fitX = fitAxis(profX, W, size, defMargin, defCell, fitY.cell);
+          fitY = fitAxis(profY, HH, size, defMargin, defCell, fitX.cell);
+        }
       }
+      mx = fitX.p0; my = fitY.p0; cx = fitX.cell; cy = fitY.cell;
     }
-    var mx = fitX.p0, my = fitY.p0, cx = fitX.cell, cy = fitY.cell;
 
     var r = Math.max(4, Math.round(Math.min(cx, cy) * 0.46));
     var rIn = r * 0.68, rRingIn = r * 0.80;
@@ -316,19 +322,29 @@
       nd.darkFrac = nd.n ? nDark / nd.n : 0;
       nd.ringDark = nRing ? nRingDark / nRing : 0;
       // 环向覆盖率：在几个半径上取 24 个角度，看有多少角度是暗的（白子圆环整圈都暗，空点只有十字线）
-      var cov = 0;
-      var radii = [0.30, 0.34, 0.38, 0.42, 0.46, 0.50];
+      // 环向覆盖率（严）：24 个方向，每个方向在 0.30~0.52 格半径里找最暗点；
+      // 只有最暗点“半径一致（同一圈）”的方向才计入——这样空点/摩尔纹的零星暗点不会拼成假圆环
       var minCell = Math.min(cx, cy);
-      for (var ri = 0; ri < radii.length; ri++) {
-        var rr0 = minCell * radii[ri], ndk = 0, na = 0;
-        for (var ai = 0; ai < 24; ai++) {
-          var ang = ai * Math.PI * 2 / 24;
-          var ax = Math.round(px0 + Math.cos(ang) * rr0), ay = Math.round(py0 + Math.sin(ang) * rr0);
+      var hitR = [];
+      for (var ai = 0; ai < 24; ai++) {
+        var ang = ai * Math.PI * 2 / 24, ca = Math.cos(ang), sa = Math.sin(ang);
+        var bestL = 1e9, bestR = 0;
+        for (var rf = 0.30; rf <= 0.52; rf += 0.02) {
+          var ax = Math.round(px0 + ca * minCell * rf), ay = Math.round(py0 + sa * minCell * rf);
           if (ax < 0 || ay < 0 || ax >= W || ay >= HH) continue;
-          na++;
-          if (lumAt(d, W, ax, ay) < dth) ndk++;
+          var Lq = lumAt(d, W, ax, ay);
+          if (Lq < bestL) { bestL = Lq; bestR = rf; }
         }
-        if (na) cov = Math.max(cov, ndk / na);
+        if (bestL < dth) hitR.push(bestR);
+      }
+      var cov = 0;
+      if (hitR.length >= 12) {
+        var sr = hitR.slice().sort(function (a, b) { return a - b; });
+        var mdR = sr[Math.floor(sr.length / 2)], good = 0;
+        for (var hi = 0; hi < hitR.length; hi++) {
+          if (Math.abs(hitR[hi] - mdR) <= 0.07) good++;
+        }
+        cov = good / 24;
       }
       nd.ringCov = cov;
       nd.c1 = classify(nd, bg);
@@ -359,7 +375,11 @@
       if (!color) return;
       var conf;
       if (color === 1) conf = (ref.L - nd.L) / Math.max(20, ref.L * 0.35);
-      else conf = (nd.L - ref.L) / 55;
+      else {
+        var byRing = nd.ringCov != null ? (nd.ringCov - 0.5) / 0.4 : 0; // 印刷白子看圆环覆盖率
+        var byLum = (nd.L - ref.L) / 55;                              // 木色白子看亮度差
+        conf = Math.max(byRing, byLum);
+      }
       conf = Math.max(0.15, Math.min(1, Number(conf.toFixed(2))));
       pts.push({ x: nd.x, y: nd.y, color: color, conf: conf });
     });
@@ -375,8 +395,9 @@
     size = size || 19;
     if (!_src) throw new Error('请先拍照或选图');
     if (!corners || corners.length !== 4) throw new Error('请先点选四个角');
-    var N = 720;
-    var dst = [{ x: 0, y: 0 }, { x: N, y: 0 }, { x: N, y: N }, { x: 0, y: N }];
+    var N = 720, PAD = 30;
+    // 四角映射到离边 30px 的方块，边线交叉点（第一/最后一行列）的棋子不被裁掉
+    var dst = [{ x: PAD, y: PAD }, { x: N - PAD, y: PAD }, { x: N - PAD, y: N - PAD }, { x: PAD, y: N - PAD }];
     var H = solveH(dst, corners); // 目标→源，供逆映射采样
     var rect = warp(_src, H, N, N);
     var s = sample(rect, size);

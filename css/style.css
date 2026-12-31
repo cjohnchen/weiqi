@@ -191,3 +191,16 @@ canvas { display: block; width: 100%; height: auto; touch-action: manipulation; 
 /* 识别预览：网格微调按钮 */
 .grid-nudge { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
 .grid-nudge .nav-btn { padding: 3px 9px; font-size: 13px; }
+
+/* 裁剪棋盘（上传识谱） */
+.crop-box { max-width: 560px; max-height: 94vh; overflow-y: auto; }
+.crop-stage { position: relative; width: 100%; margin: 8px 0; background: #111; border-radius: 8px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+.crop-stage canvas { display: block; width: 100%; height: auto; pointer-events: none; }
+.crop-rect { position: absolute; border: 2px solid #4caf50; box-sizing: border-box; box-shadow: 0 0 0 9999px rgba(0,0,0,.45); cursor: move; touch-action: none; }
+.crop-handle { position: absolute; width: 24px; height: 24px; background: #4caf50; border: 2px solid #fff; border-radius: 50%; box-sizing: border-box; }
+.crop-handle[data-h="tl"] { left: -12px; top: -12px; cursor: nwse-resize; }
+.crop-handle[data-h="tr"] { right: -12px; top: -12px; cursor: nesw-resize; }
+.crop-handle[data-h="br"] { right: -12px; bottom: -12px; cursor: nwse-resize; }
+.crop-handle[data-h="bl"] { left: -12px; bottom: -12px; cursor: nesw-resize; }
+#crop-status { margin: 4px 0; word-break: break-all; }
+.scan-bad { color: #c62828; font-weight: 600; }

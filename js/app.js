@@ -1135,7 +1135,12 @@
   // ---------- 棋盘同步（拍照识别）----------
   function applyScanResult(res) {
     if (!res || !res.points || !res.points.length) { toast('未识别到棋子，请重拍或手动落子'); return; }
-    var msg = '识别到 ' + res.points.length + ' 枚棋子。请核对：确认将按此结果开新局并落子。';
+    var nb = 0, nw = 0;
+    res.points.forEach(function (p) { if (p.color === 1) nb++; else if (p.color === 2) nw++; });
+    var diff = Math.abs(nb - nw);
+    var msg = '识别到 ' + res.points.length + ' 枚棋子（黑 ' + nb + ' / 白 ' + nw + '）。';
+    if (diff > 1) msg += '\n\n⚠ 黑白数量差 ' + diff + ' 枚——正常对局最多差 1 枚，这个结果一定有误！建议取消、核对修正或重拍。';
+    msg += '\n\n确认将按此结果开新局并落子。';
     if (!confirm(msg)) return;
     var sz = res.size || size;
     newGame(sz, sz === 19 ? 7.5 : 6.5);
@@ -1154,6 +1159,7 @@
   var scanCorners = [], scanResult = null, scanBaseImg = null;
   var CORNER_LABELS = ['左上角', '右上角', '右下角', '左下角'];
   function updateScanGuide() {
+    var s1 = $('scan-step1'); if (s1) s1.style.display = '';
     var n = scanCorners.length;
     $('scan-title').textContent = n < 4
       ? '棋盘四角标定 · 第 ' + (n + 1) + '/4 步：点' + CORNER_LABELS[n]
@@ -1169,6 +1175,176 @@
     });
   }
 
+  // ---------- 裁剪棋盘 + 上传识谱服务（同智子 Kifu Snap 做法） ----------
+  var crop = { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 };
+  var cropPtrs = {}, cropMode = null, cropPinch = null, cropPending = null, cropTimer = null;
+  var CROP_API = 'https://www.crazy-sensei.com/?location=upload_image_ajax';
+  function cropLayout() {
+    var r = $('crop-rect'); if (!r) return;
+    r.style.left = (crop.x0 * 100) + '%';
+    r.style.top = (crop.y0 * 100) + '%';
+    r.style.width = ((crop.x1 - crop.x0) * 100) + '%';
+    r.style.height = ((crop.y1 - crop.y0) * 100) + '%';
+  }
+  function cropFrac(e) {
+    var rb = $('crop-canvas').getBoundingClientRect();
+    if (!rb.width || !rb.height) return { x: 0.5, y: 0.5 };
+    return { x: (e.clientX - rb.left) / rb.width, y: (e.clientY - rb.top) / rb.height };
+  }
+  function cropOnDown(e) {
+    cropPtrs[e.pointerId] = { x: e.clientX, y: e.clientY };
+    var ids = Object.keys(cropPtrs);
+    if (ids.length === 2) {
+      var a = cropPtrs[ids[0]], b = cropPtrs[ids[1]];
+      cropPinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+        rect: { x0: crop.x0, y0: crop.y0, x1: crop.x1, y1: crop.y1 } };
+      cropMode = 'pinch';
+      return;
+    }
+    var tg = e.target;
+    if (tg && tg.classList && tg.classList.contains('crop-handle')) cropMode = tg.getAttribute('data-h');
+    else if (tg && tg.id === 'crop-rect') cropMode = 'move';
+    else { cropMode = null; return; }
+    cropPinch = { start: cropFrac(e),
+      rect: { x0: crop.x0, y0: crop.y0, x1: crop.x1, y1: crop.y1 } };
+    try { tg.setPointerCapture(e.pointerId); } catch (err) {}
+    e.preventDefault();
+  }
+  function cropOnMove(e) {
+    if (!cropPtrs[e.pointerId] || !cropMode || !cropPinch) return;
+    cropPtrs[e.pointerId] = { x: e.clientX, y: e.clientY };
+    if (cropMode === 'pinch') {
+      var ids = Object.keys(cropPtrs); if (ids.length < 2) return;
+      var a = cropPtrs[ids[0]], b = cropPtrs[ids[1]];
+      var d = Math.hypot(a.x - b.x, a.y - b.y); if (!d || !cropPinch.d) return;
+      var s = d / cropPinch.d, r0 = cropPinch.rect;
+      var cx = (r0.x0 + r0.x1) / 2, cy = (r0.y0 + r0.y1) / 2;
+      var hw = Math.min(0.5, (r0.x1 - r0.x0) / 2 * s), hh = Math.min(0.5, (r0.y1 - r0.y0) / 2 * s);
+      var nx0 = Math.max(0, cx - hw), nx1 = Math.min(1, cx + hw);
+      var ny0 = Math.max(0, cy - hh), ny1 = Math.min(1, cy + hh);
+      if (nx1 - nx0 >= 0.12 && ny1 - ny0 >= 0.12) {
+        crop = { x0: nx0, y0: ny0, x1: nx1, y1: ny1 };
+        cropLayout();
+      }
+      return;
+    }
+    var f = cropFrac(e), st = cropPinch.start, r = cropPinch.rect, MS = 0.12;
+    var fx = Math.min(1, Math.max(0, f.x)), fy = Math.min(1, Math.max(0, f.y));
+    if (cropMode === 'move') {
+      var dx = fx - st.x, dy = fy - st.y, w = r.x1 - r.x0, h = r.y1 - r.y0;
+      var mx0 = Math.min(1 - w, Math.max(0, r.x0 + dx)), my0 = Math.min(1 - h, Math.max(0, r.y0 + dy));
+      crop = { x0: mx0, y0: my0, x1: mx0 + w, y1: my0 + h };
+    } else if (cropMode === 'tl') {
+      crop = { x0: Math.min(fx, r.x1 - MS), y0: Math.min(fy, r.y1 - MS), x1: r.x1, y1: r.y1 };
+    } else if (cropMode === 'tr') {
+      crop = { x0: r.x0, y0: Math.min(fy, r.y1 - MS), x1: Math.max(fx, r.x0 + MS), y1: r.y1 };
+    } else if (cropMode === 'bl') {
+      crop = { x0: Math.min(fx, r.x1 - MS), y0: r.y0, x1: r.x1, y1: Math.max(fy, r.y0 + MS) };
+    } else if (cropMode === 'br') {
+      crop = { x0: r.x0, y0: r.y0, x1: Math.max(fx, r.x0 + MS), y1: Math.max(fy, r.y0 + MS) };
+    }
+    cropLayout();
+  }
+  function cropOnUp(e) {
+    delete cropPtrs[e.pointerId];
+    if (!Object.keys(cropPtrs).length) { cropMode = null; cropPinch = null; }
+  }
+  (function bindCropStage() {
+    var st = $('crop-stage'); if (!st) return;
+    st.addEventListener('pointerdown', cropOnDown);
+    st.addEventListener('pointermove', cropOnMove);
+    st.addEventListener('pointerup', cropOnUp);
+    st.addEventListener('pointercancel', cropOnUp);
+  })();
+
+  function cropData() {
+    var cv = $('crop-canvas');
+    var sx = Math.round(crop.x0 * cv.width), sy = Math.round(crop.y0 * cv.height);
+    var sw = Math.max(1, Math.round((crop.x1 - crop.x0) * cv.width));
+    var sh = Math.max(1, Math.round((crop.y1 - crop.y0) * cv.height));
+    var MAX = 512, sc = Math.min(1, MAX / Math.max(sw, sh));
+    var w = Math.max(1, Math.round(sw * sc)), h = Math.max(1, Math.round(sh * sc));
+    var out = document.createElement('canvas'); out.width = w; out.height = h;
+    out.getContext('2d').drawImage(cv, sx, sy, sw, sh, 0, 0, w, h);
+    return { canvas: out, b64: out.toDataURL('image/jpeg', 0.8).split(',')[1] || '' };
+  }
+  // 服务端棋盘串：'#'=黑，'O'=白，'.'=空（共 size*size 个字符）
+  function parseCsPosition(pos, n) {
+    var str = String(pos || '').replace(/\s+/g, '');
+    if (str.length !== n * n) return null;
+    var pts = [];
+    for (var i = 0; i < str.length; i++) {
+      var ch = str.charAt(i), color = 0;
+      if (ch === '#' || ch === 'X' || ch === 'B') color = 1;
+      else if (ch === 'O' || ch === 'W' || ch === 'o') color = 2;
+      if (!color) continue;
+      pts.push({ x: i % n, y: Math.floor(i / n), color: color, conf: 1 });
+    }
+    return pts;
+  }
+  function cropFail(msg) {
+    var btn = $('crop-upload'); if (btn) btn.disabled = false;
+    $('crop-status').textContent = '识别失败：' + msg + '。可重试，或点「手动四角识别」用本地算法。';
+  }
+  function finishCropRecognize(d) {
+    var n = parseInt(d.size, 10) || 19;
+    var pts = parseCsPosition(d.position, n);
+    if (!pts) { cropFail('服务端返回的棋盘数据无法解析'); return; }
+    var out = cropPending;
+    // 把裁剪图同步到 scan-canvas，便于「重选四角」走本地四角流程
+    var scv = $('scan-canvas'); scv.width = out.width; scv.height = out.height;
+    scv.getContext('2d').drawImage(out, 0, 0);
+    var pad = Math.min(out.width, out.height) * 0.04;
+    var grid = { mx: pad, my: pad, cx: (out.width - pad * 2) / (n - 1), cy: (out.height - pad * 2) / (n - 1) };
+    var rc = $('rect-canvas');
+    rc.width = out.width; rc.height = out.height;
+    scanResult = { size: n, points: pts, bg: '-', source: 'server', grid: grid,
+      rect: { w: out.width, h: out.height } };
+    scanBaseImg = null;
+    drawRectOverlay(); updateScanCount();
+    // 优先用服务端返回的重建棋盘图做底图（网格精确、便于逐点核对）
+    var src = d.image ? ('data:image/png;base64,' + d.image) : out.toDataURL('image/jpeg', 0.85);
+    var base = new Image();
+    base.onload = function () {
+      try {
+        var w = base.naturalWidth, h = base.naturalHeight;
+        if (w && h) {
+          rc.width = w; rc.height = h;
+          var tc = document.createElement('canvas'); tc.width = w; tc.height = h;
+          tc.getContext('2d').drawImage(base, 0, 0);
+          var r = BoardScan.sample(tc, n);
+          if (r && r.grid && r.grid.cx > 0) {
+            // 服务端图是规整 19 路棋盘，自动对齐的网格可直接用来叠圈
+            grid = { mx: r.grid.mx, my: r.grid.my, cx: r.grid.cx, cy: r.grid.cy };
+            scanResult.grid = grid; scanResult.rect = { w: w, h: h };
+          }
+        }
+      } catch (e) {}
+      scanBaseImg = base; drawRectOverlay(); updateScanCount();
+    };
+    base.src = src;
+    var gn = document.querySelector('.grid-nudge'); if (gn) gn.style.display = 'none';
+    var s1 = $('scan-step1'); if (s1) s1.style.display = 'none';
+    $('scan-title').textContent = '识谱结果 · 核对后落子';
+    $('scan-result').style.display = '';
+    $('crop-modal').style.display = 'none';
+    $('scan-modal').style.display = 'flex';
+    updateScanCount();
+    toast('识谱服务：识别到 ' + pts.length + ' 枚棋子，请核对', 2200);
+  }
+  function onCropUploaded(txt) {
+    if (cropTimer) { clearTimeout(cropTimer); cropTimer = null; }
+    var btn = $('crop-upload'); if (btn) btn.disabled = false;
+    var d = null;
+    try { d = JSON.parse(txt); } catch (e) {
+      cropFail('返回内容无法解析（' + String(txt || '').slice(0, 80) + '）'); return;
+    }
+    if (d && d.__error) { cropFail('上传失败（' + d.__error + '）'); return; }
+    if (d && d.ERROR) { cropFail(String(d.ERROR)); return; }
+    if (!d || !d.position) { cropFail('服务端未返回棋盘'); return; }
+    try { finishCropRecognize(d); } catch (e) { cropFail('处理结果出错：' + e.message); }
+  }
+
   bind('btn-scan', function () { $('file-scan').click(); });        // 调相机拍照
   bind('btn-scan-album', function () { $('file-album').click(); }); // 从相册/文件选图
   function onScanFileChange() {
@@ -1177,13 +1353,14 @@
     img.onload = function () {
       try {
         var p = BoardScan.prepare(img);
-        var cv = $('scan-canvas');
+        var cv = $('crop-canvas');
         cv.width = p.w; cv.height = p.h;
         cv.getContext('2d').drawImage(img, 0, 0, p.w, p.h);
-        scanCorners = []; scanResult = null; scanBaseImg = null;
-        $('scan-result').style.display = 'none';
-        updateScanGuide();
-        $('scan-modal').style.display = 'flex';
+        crop = { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 };
+        cropLayout();
+        $('crop-status').textContent = '';
+        $('crop-upload').disabled = false;
+        $('crop-modal').style.display = 'flex';
       } catch (e) { toast('图片处理失败：' + e.message, 4000); }
       finally { URL.revokeObjectURL(url); input.value = ''; }
     };
@@ -1208,8 +1385,49 @@
   bind('scan-reset', function () {
     scanCorners = []; $('scan-result').style.display = 'none'; updateScanGuide();
   });
+  bind('crop-close', function () { $('crop-modal').style.display = 'none'; });
+  bind('crop-cancel', function () { $('crop-modal').style.display = 'none'; });
+  bind('crop-reselect', function () { $('crop-modal').style.display = 'none'; $('file-album').click(); });
+  bind('crop-manual', function () {
+    var cv = $('scan-canvas'), src = $('crop-canvas');
+    cv.width = src.width; cv.height = src.height;
+    cv.getContext('2d').drawImage(src, 0, 0);
+    scanCorners = []; scanResult = null; scanBaseImg = null;
+    $('scan-result').style.display = 'none';
+    var gn = document.querySelector('.grid-nudge'); if (gn) gn.style.display = '';
+    updateScanGuide();
+    $('crop-modal').style.display = 'none';
+    $('scan-modal').style.display = 'flex';
+  });
+  bind('crop-upload', function () {
+    $('crop-upload').disabled = true;
+    $('crop-status').textContent = '正在上传识别…（请保持网络畅通）';
+    var cd = cropData();
+    cropPending = cd.canvas;
+    var body = 'resized_image=' + encodeURIComponent(cd.b64);
+    window.__wzCropCb = onCropUploaded;
+    if (cropTimer) clearTimeout(cropTimer);
+    cropTimer = setTimeout(function () {
+      cropTimer = null;
+      var btn = $('crop-upload'); if (btn) btn.disabled = false;
+      $('crop-status').textContent = '识别超时（45 秒），请重试或点「手动四角识别」。';
+    }, 45000);
+    try {
+      if (window.WzHttp && typeof window.WzHttp.post === 'function') {
+        window.WzHttp.post(CROP_API, body, '__wzCropCb');
+      } else {
+        fetch(CROP_API, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body })
+          .then(function (r) { return r.text(); })
+          .then(function (t) { window.__wzCropCb(t); })
+          .catch(function (e) { if (cropTimer) { clearTimeout(cropTimer); cropTimer = null; } cropFail((e && e.message) || String(e)); });
+      }
+    } catch (e) {
+      if (cropTimer) { clearTimeout(cropTimer); cropTimer = null; }
+      cropFail((e && e.message) || String(e));
+    }
+  });
   bind('scan-close', function () { $('scan-modal').style.display = 'none'; });
-  bind('scan-back', function () { $('scan-result').style.display = 'none'; });
+  bind('scan-back', function () { $('scan-result').style.display = 'none'; updateScanGuide(); });
 
   bind('scan-rectify', function () {
     try {
@@ -1220,16 +1438,33 @@
       base.onload = function () { scanBaseImg = base; drawRectOverlay(); };
       base.src = scanResult.rect.dataUrl;
       updateScanCount();
+      var gn2 = document.querySelector('.grid-nudge'); if (gn2) gn2.style.display = '';
       $('scan-result').style.display = '';
     } catch (e) { toast('校正失败：' + e.message, 4000); }
   });
 
+  function scanCounts() {
+    var nb = 0, nw = 0;
+    (scanResult.points || []).forEach(function (p) { if (p.color === 1) nb++; else if (p.color === 2) nw++; });
+    return { nb: nb, nw: nw };
+  }
   function updateScanCount() {
     if (!scanResult) return;
-    var lowN = scanResult.points.filter(function (p) { return p.conf != null && p.conf < 0.45; }).length;
-    $('scan-count').textContent = '识别到 ' + scanResult.points.length + ' 枚棋子（背景亮度 ' +
-      scanResult.bg + '）。红/蓝圈＝黑/白子，黄圈＝把握不大请重点核对' + (lowN ? '（黄圈 ' + lowN + ' 处）' : '') +
-      '；点预览图交叉点可修正，网格没对齐可用下面按钮微调。';
+    var c = scanCounts(), diff = Math.abs(c.nb - c.nw);
+    var el = $('scan-count');
+    var txt;
+    if (scanResult.source === 'server') {
+      txt = '识谱服务识别到 ' + scanResult.points.length + ' 枚棋子：黑 ' + c.nb + ' / 白 ' + c.nw +
+        '。点预览图交叉点可修正（空→黑→白→空）。';
+    } else {
+      var lowN = scanResult.points.filter(function (p) { return p.conf != null && p.conf < 0.45; }).length;
+      txt = '识别到 ' + scanResult.points.length + ' 枚棋子：黑 ' + c.nb + ' / 白 ' + c.nw +
+        '（背景亮度 ' + scanResult.bg + '）。红/蓝圈＝黑/白子，黄圈＝把握不大请重点核对' +
+        (lowN ? '（黄圈 ' + lowN + ' 处）' : '') + '；点预览图交叉点可修正，网格没对齐可用下面按钮微调。';
+    }
+    if (diff > 1) txt += ' ⚠ 黑白数量差 ' + diff + ' 枚（正常对局最多差 1 枚），识别一定有误，请逐子核对或重拍！';
+    el.textContent = txt;
+    el.className = 'tip' + (diff > 1 ? ' scan-bad' : '');
   }
   // 用当前网格重新采样（网格微调后调用）
   function resampleScan() {
@@ -1290,7 +1525,8 @@
     var gx0 = g.mx != null ? g.mx : g.margin, gy0 = g.my != null ? g.my : g.margin;
     var gcx = g.cx != null ? g.cx : g.cell, gcy = g.cy != null ? g.cy : g.cell;
     var i = Math.round((u - gx0) / gcx), j = Math.round((v - gy0) / gcy);
-    if (i < 0 || j < 0 || i >= size || j >= size) return;
+    var nSize = scanResult.size || size;
+    if (i < 0 || j < 0 || i >= nSize || j >= nSize) return;
     var idx = -1;
     for (var k = 0; k < scanResult.points.length; k++) {
       if (scanResult.points[k].x === i && scanResult.points[k].y === j) { idx = k; break; }
@@ -1299,7 +1535,7 @@
     else if (scanResult.points[idx].color === 1) scanResult.points[idx].color = 2;
     else scanResult.points.splice(idx, 1);
     drawRectOverlay();
-    $('scan-count').textContent = '识别到 ' + scanResult.points.length + ' 枚棋子。点交叉点可继续修正。';
+    updateScanCount();
   });
 
   bind('scan-apply', function () {

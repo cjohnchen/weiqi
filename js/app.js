@@ -932,35 +932,47 @@
     var blunders = lossData.filter(function (d) {
       return (d.winLoss != null && d.winLoss >= 0.10) || (d.scoreLoss != null && d.scoreLoss >= 3);
     }).sort(function (a, b) { return a.moveNo - b.moveNo; });
-    // 先在文档片段里把新图全部画好，再整体替换：中途出错也不会把旧柱状图清空（避免“一重绘就没了”）
-    var frag = document.createDocumentFragment();
-    try {
-      if (!blunders.length) {
-        var cv0 = document.createElement('canvas'); cv0.className = 'loss-chart';
-        frag.appendChild(cv0);
-        Viz.lossChart(cv0, blunders, lossMode, cur, onPick);
-      } else {
-        var PER = 10, totalB = blunders.length, multi = totalB > PER;
-        for (var i0 = 0; i0 < totalB; i0 += PER) {
-          var chunk = blunders.slice(i0, i0 + PER);
-          if (multi) {
-            var t = document.createElement('div'); t.className = 'loss-seg-title';
-            t.textContent = '失误 ' + (i0 + 1) + '–' + (i0 + chunk.length) +
-              '（第 ' + chunk[0].moveNo + '–' + chunk[chunk.length - 1].moveNo + ' 手）';
-            frag.appendChild(t);
-          }
-          var cv = document.createElement('canvas'); cv.className = 'loss-chart';
-          cv.title = '点柱回到该手之前（看 AI 正确着法）';
-          frag.appendChild(cv);
-          Viz.lossChart(cv, chunk, lossMode, cur, onPick);
-        }
+    // 分组：每 10 根柱一张图（标题标「失误 X–Y（第 a–b 手）」）
+    var groups = [];
+    if (!blunders.length) {
+      groups.push({ title: '', data: [] });
+    } else {
+      var PER = 10, totalB = blunders.length, multi = totalB > PER;
+      for (var i0 = 0; i0 < totalB; i0 += PER) {
+        var chunk = blunders.slice(i0, i0 + PER);
+        groups.push({
+          title: multi ? ('失误 ' + (i0 + 1) + '–' + (i0 + chunk.length) +
+            '（第 ' + chunk[0].moveNo + '–' + chunk[chunk.length - 1].moveNo + ' 手）') : '',
+          data: chunk
+        });
       }
-    } catch (e) {
-      // 绘制异常：保留旧图，不清空
-      return;
     }
-    wrap.innerHTML = '';
-    wrap.appendChild(frag);
+    // 每张图一个标题 div + 一个 canvas。张数/结构变了才重建；否则原地重画：
+    // 不销毁 canvas（画布始终挂在 DOM 上，宽度按实际量，画图与点击命中一致；点击也不会因 DOM 被换掉而丢失）
+    var needRebuild = wrap.children.length !== groups.length * 2;
+    if (!needRebuild) {
+      for (var gi = 0; gi < groups.length; gi++) {
+        var tEl = wrap.children[gi * 2], cEl = wrap.children[gi * 2 + 1];
+        if (!tEl || tEl.className !== 'loss-seg-title' || !cEl || cEl.tagName !== 'CANVAS') { needRebuild = true; break; }
+      }
+    }
+    if (needRebuild) {
+      wrap.innerHTML = '';
+      for (gi = 0; gi < groups.length; gi++) {
+        var td = document.createElement('div'); td.className = 'loss-seg-title';
+        wrap.appendChild(td);
+        var cd = document.createElement('canvas'); cd.className = 'loss-chart';
+        cd.title = '点柱回到该手之前（看 AI 正确着法）';
+        wrap.appendChild(cd);
+      }
+    }
+    // 画布已在 DOM 中，Viz.lossChart 里的 canvas.clientWidth 就是实际显示宽度
+    for (gi = 0; gi < groups.length; gi++) {
+      var g = groups[gi], tNode = wrap.children[gi * 2], cv = wrap.children[gi * 2 + 1];
+      tNode.textContent = g.title || '';
+      tNode.style.display = g.title ? '' : 'none';
+      try { Viz.lossChart(cv, g.data, lossMode, cur, onPick); } catch (e) { /* 画失败保留旧像素，不清空 */ }
+    }
   }
   // 柱状图 / 胜率曲线画在 canvas 上；手机 WebView 把滚出视野或隐藏页面的画布丢了像素后，元素还在但会是空白。
   // 回到可见（滚动停下 / 切回棋谱页 / 回到前台）时强制重画一次，保证图一直在。

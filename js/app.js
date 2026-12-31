@@ -808,22 +808,30 @@
     switchTab('kifu'); // 分析结果 / 问题手列表都在棋谱页顶部，切过去才看得到
     var n = seq.length; // 复盘整局全部手数，不再限 60 手
     setBusy(true, modeLabel + '进行中（每手 ' + perVisits + ' 次访问），共 ' + n + ' 手…');
-    var wrs = [], lossList = [], chain = Promise.resolve(), prevBlack = 0.5, failed = 0, done = 0;
-    lossData = [];
+    var wrs = [], lossList = [], newLoss = [], chain = Promise.resolve(), prevBlack = 0.5, failed = 0, done = 0;
+    // 关键：不要一开始就清空旧的鹰眼结果。若已有上次的结果（重跑），
+    // 先把旧图留在界面上，等新一轮全部算完再整体替换，避免“一分析柱状图就没了”。
+    var keepOld = lossData.length > 0;
     var prevBlackLead = -komi; // 初始黑方视角目数领先 = -贴目
     // 边算边画：每分析完一手就把当前热力/曲线/列表刷出来，不用等整局跑完
     function paintLive(finished) {
       var vals = wrs.map(function (o) { return o.v; });
       renderChart(vals, seq.length);
       if (vals.length) { $('curve-wrap').style.display = ''; Viz.curve($('curve'), vals); }
-      badMoves = lossList.slice().sort(function (a, b) { return b.loss - a.loss; });
-      renderLossChart();
-      renderBadMoves();
-      Viz.heat($('heat-layer'), engine, badMoves); // 独立层已同步尺寸，不遮棋子
-      $('heat-legend').style.display = badMoves.length ? '' : 'none';
+      // 首次分析：边算边出；重跑且有旧结果：算完（finished）才替换旧鹰眼图
+      var showNow = finished || !keepOld;
+      if (showNow) {
+        lossData = newLoss.slice();
+        badMoves = lossList.slice().sort(function (a, b) { return b.loss - a.loss; });
+        renderLossChart();
+        renderBadMoves();
+        Viz.heat($('heat-layer'), engine, badMoves); // 独立层已同步尺寸，不遮棋子
+        $('heat-legend').style.display = badMoves.length ? '' : 'none';
+      }
       var head = finished
         ? modeLabel + '完成（每手 ' + perVisits + ' 次访问）：成功分析 ' + vals.length + ' 手' + (failed ? '，' + failed + ' 手无数据' : '') + '。'
-        : modeLabel + '进行中 ' + done + '/' + n + ' 手（热力图与列表实时更新中）…';
+        : modeLabel + '进行中 ' + done + '/' + n + ' 手' +
+          (keepOld ? '（上次鹰眼结果暂时保留，算完自动替换）…' : '（热力图与列表实时更新中）…');
       $('analysis-text').textContent = head + '\n' +
         '超级鹰眼：失误手＝胜率掉 ≥10 点 或 目数掉 ≥3 目；点任一柱回到该手之前，用 AI 分析正确着法对比研究（可切「胜率损失 / 目数损失」）；棋盘圈与下方排行同理。\n' +
         '共标记 ' + badMoves.length + ' 处待改进。';
@@ -860,7 +868,7 @@
             var sev = Math.max(wl / 0.10, scoreLoss != null ? scoreLoss / 3 : 0);
             if (isBlunder && mover.x >= 0) lossList.push({ x: mover.x, y: mover.y, loss: wl, scoreLoss: scoreLoss,
               sev: sev, moveNo: turn, color: mover.color, coord: coord });
-            lossData.push({ moveNo: turn, winLoss: wl, scoreLoss: scoreLoss, sev: sev,
+            newLoss.push({ moveNo: turn, winLoss: wl, scoreLoss: scoreLoss, sev: sev,
               coord: coord, color: mover.color, x: mover.x, y: mover.y });
             prevBlack = black;
             paintLive(false); // 立刻把新出现的圈与柱子画出来
@@ -873,7 +881,7 @@
       Viz.candidates($('cand-list'), null, size);
       toast(modeLabel + '完成：标记 ' + badMoves.length + ' 处问题手');
     }).catch(function (e) {
-      $('analysis-text').textContent = '复盘失败：' + e.message;
+      $('analysis-text').textContent = '复盘失败：' + e.message + (keepOld ? '（上次鹰眼结果已保留）' : '');
       toast('复盘失败：' + e.message, 4000);
     }).then(function () { setBusy(false); });
   }

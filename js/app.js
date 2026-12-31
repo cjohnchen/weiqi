@@ -34,6 +34,7 @@
   var showTrueNext = false; // 是否显示「真正的下一手」金色三角（与 AI 候选对比）
   var playerNames = { black: '', white: '' }; // 当前棋谱的黑白棋手名（有则显示在棋盘上方黑白处）
   var lossData = [];        // 超级鹰眼逐手损失 [{moveNo,winLoss,scoreLoss,coord,color}]
+  var heatHidden = false;   // 用户点了棋盘下方「清除」：只隐藏棋盘上的问题手标记，鹰眼数据/柱状图继续保留
   var lossMode = 'win';     // 柱状图模式：win=胜率损失 / score=目数损失
   var liveSyncedOnce = false; // 弈客直播首次同步后才切到棋盘页，后续新手不打断当前页
   var canvas = document.getElementById('board');
@@ -69,7 +70,7 @@
     if (heat) {
       heat.style.width = w + 'px'; heat.style.height = w + 'px';
       heat.width = Math.round(w * dpr); heat.height = Math.round(w * dpr);
-      if (window.Viz && badMoves && badMoves.length) Viz.heat(heat, engine, badMoves);
+      if (window.Viz && badMoves && badMoves.length && !heatHidden) Viz.heat(heat, engine, badMoves);
     }
     var hint = document.getElementById('hint-layer');
     if (hint) { hint.style.width = w + 'px'; hint.style.height = w + 'px'; }
@@ -427,7 +428,7 @@
     size = sz || parseInt($('sel-size').value, 10) || 19;
     komi = km != null ? km : parseFloat($('inp-komi').value) || 7.5;
     engine = new GoBoard.Engine(size);
-    allMoves = []; viewIdx = -1; gameSetup = []; badMoves = []; lossData = []; lastCurveVals = null; playerNames = { black: '', white: '' };
+    allMoves = []; viewIdx = -1; gameSetup = []; badMoves = []; lossData = []; lastCurveVals = null; heatHidden = false; playerNames = { black: '', white: '' };
     if ($('chk-playwhite').checked) {
       // AI 执黑，先落一子
       aiMove(true);
@@ -472,7 +473,7 @@
     gameSetup = (k.setup || []).slice();
     viewIdx = allMoves.length; // 浏览模式，先看终局，可往前拖
     playerNames = { black: k.black || '', white: k.white || '' }; // 有棋手名就显示在棋盘上方黑白处
-    badMoves = []; lossData = []; lastCurveVals = null;
+    badMoves = []; lossData = []; lastCurveVals = null; heatHidden = false;
     showHints = []; lastAnalysis = null; clearVariation();
     $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
     renderLossChart(); // 无数据时显示超级鹰眼空态与「开始鹰眼分析」按钮
@@ -826,6 +827,7 @@
       // 首次分析：边算边出；重跑且有旧结果：算完（finished）才替换旧鹰眼图
       var showNow = finished || !keepOld;
       if (showNow) {
+        heatHidden = false; // 新一轮鹰眼结果：棋盘问题手标记重新显示
         lossData = newLoss.slice();
         badMoves = lossList.slice().sort(function (a, b) { return b.loss - a.loss; });
         renderLossChart();
@@ -986,7 +988,7 @@
       if (lastCurveVals && $('curve-wrap') && $('curve-wrap').style.display !== 'none' && window.Viz) {
         try { Viz.curve($('curve'), lastCurveVals); } catch (e) {}
       }
-      if (badMoves.length && window.Viz) { try { Viz.heat($('heat-layer'), viewBoard(), badMoves); } catch (e) {} }
+      if (badMoves.length && !heatHidden && window.Viz) { try { Viz.heat($('heat-layer'), viewBoard(), badMoves); } catch (e) {} }
     }, 150);
   }
   function setLossMode(m) {
@@ -1009,7 +1011,7 @@
     gameSetup = (game.setup || []).slice();
     viewIdx = allMoves.length;
     playerNames = { black: game.black || '', white: game.white || '' };
-    badMoves = []; lossData = []; lastCurveVals = null; showHints = []; lastAnalysis = null; clearVariation();
+    badMoves = []; lossData = []; lastCurveVals = null; heatHidden = false; showHints = []; lastAnalysis = null; clearVariation();
     $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
     renderLossChart(); $('curve-wrap').style.display = 'none';
     $('heat-legend').style.display = 'none';
@@ -1241,10 +1243,11 @@
   });
 
   bind('btn-clearheat', function () {
+    // 只清除棋盘上的问题手标记（热力圈）：鹰眼逐手数据、柱状图、胜率曲线、失误排行全部保留，方便继续点柱研究。
+    // 之后再跑一遍鹰眼（或载入新棋谱）会重新把标记显示出来。
+    heatHidden = true;
     Viz.clearHeat($('heat-layer')); $('heat-legend').style.display = 'none';
-    $('curve-wrap').style.display = 'none';
-    badMoves = []; lossData = []; lastCurveVals = null; $('badmove-list').innerHTML = '';
-    renderLossChart();
+    toast('已清除棋盘上的问题手标记（鹰眼柱状图保留）', 2000);
   });
   bind('btn-eagle-run', function () { review(false); });
 

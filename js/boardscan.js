@@ -317,9 +317,10 @@
       nd.ringDark = nRing ? nRingDark / nRing : 0;
       // 环向覆盖率：在几个半径上取 24 个角度，看有多少角度是暗的（白子圆环整圈都暗，空点只有十字线）
       var cov = 0;
-      var radii = [0.34, 0.38, 0.42, 0.46];
+      var radii = [0.30, 0.34, 0.38, 0.42, 0.46, 0.50];
+      var minCell = Math.min(cx, cy);
       for (var ri = 0; ri < radii.length; ri++) {
-        var rr0 = r * radii[ri], ndk = 0, na = 0;
+        var rr0 = minCell * radii[ri], ndk = 0, na = 0;
         for (var ai = 0; ai < 24; ai++) {
           var ang = ai * Math.PI * 2 / 24;
           var ax = Math.round(px0 + Math.cos(ang) * rr0), ay = Math.round(py0 + Math.sin(ang) * rr0);

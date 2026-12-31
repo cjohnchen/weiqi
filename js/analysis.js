@@ -97,7 +97,7 @@
   }
   function clearHeat(canvas) { if (canvas) { var c = canvas.getContext('2d'); c.clearRect(0, 0, canvas.width, canvas.height); } }
 
-  // 超级鹰眼损失柱状图：逐手一根柱（win=胜率损失百分点，score=目数损失），点柱回调 onPick(moveNo)
+  // 超级鹰眼失误柱状图：只画「失误」的手（win=胜率损失>0.8%，score=目数损失>0.5 目），点柱回调 onPick(moveNo)
   // data: [{moveNo, winLoss, scoreLoss, coord, color}]
   function lossChart(canvas, data, mode, currentMoveNo, onPick) {
     if (!canvas) return;
@@ -106,11 +106,23 @@
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     var c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, w, h);
-    var arr = (data || []).slice().sort(function (a, b) { return a.moveNo - b.moveNo; });
+    var all = (data || []).slice().sort(function (a, b) { return a.moveNo - b.moveNo; });
+    // 只保留失误手：与「问题手」判定阈值一致（胜率损失 > 0.8%），目数模式阈值 0.5 目
+    var arr = all.filter(function (d) {
+      if (mode === 'score') return d.scoreLoss != null && d.scoreLoss > 0.5;
+      return d.winLoss != null && d.winLoss > 0.008;
+    });
     var n = arr.length;
     var padL = 24, padR = 6, padT = 12, padB = 18;
     var cw = Math.max(20, w - padL - padR), ch = Math.max(20, h - padT - padB);
-    var bw = n ? cw / n : cw;
+    if (!n) {
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillStyle = '#888'; c.font = '12px sans-serif';
+      c.fillText('本局暂无失误（没有明显损失的手）', w / 2, h / 2);
+      canvas.onclick = null; canvas.onmousemove = null; canvas.title = '';
+      return;
+    }
+    var bw = cw / n;
     function valOf(d) {
       var v = mode === 'score' ? d.scoreLoss : (d.winLoss != null ? d.winLoss * 100 : null);
       return (v == null || !isFinite(v) || v <= 0) ? 0 : v;
@@ -155,11 +167,13 @@
         c.beginPath(); c.arc(x + bw / 2, Math.max(padT + 3, top - 5), 2.5, 0, 7); c.fill();
       }
     }
-    // X 轴手数刻度
+    // X 轴：每根柱下面直接标手数（柱多时按间隔标）
     c.fillStyle = '#888'; c.textAlign = 'center'; c.textBaseline = 'top';
-    var stepN = n > 60 ? 10 : (n > 24 ? 5 : 2);
+    var mkFont = bw >= 16 ? 9 : 8;
+    c.font = mkFont + 'px sans-serif';
+    var stepN = bw >= 15 ? 1 : (bw >= 9 ? 2 : 4);
     for (var k = 0; k < n; k++) {
-      if ((k + 1) % stepN === 0 || k === 0 || k === n - 1) {
+      if (k % stepN === 0 || k === n - 1) {
         c.fillText(String(arr[k].moveNo), padL + (k + 0.5) * bw, padT + ch + 4);
       }
     }

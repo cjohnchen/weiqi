@@ -743,20 +743,20 @@
     if ($('var-box')) $('var-box').style.display = 'none';
   }
 
-  // deep=false：热力图复盘，每手 30v 快速出圈；deep=true：全局研究，每手 1000v 深度分析（仅手动按钮触发）
+  // deep=false：鹰眼复盘，整局逐手 100v 出圈；deep=true：全局研究，每手 1000v 深度分析（仅手动按钮触发）
   function review(deep) {
     if (busy) return;
     if (!engine.moves.length) { toast('还没有可复盘的棋谱'); return; }
     var seq = engine.moves.filter(function (m) { return !m.pass; });
     if (!seq.length) { toast('还没有可复盘的着法'); return; }
     var deepStudy = !!deep;
-    var perVisits = deepStudy ? 1000 : 30;
-    var perWait = deepStudy ? 60000 : 3500;
-    var modeLabel = deepStudy ? '全局研究' : '热力图复盘';
+    var perVisits = deepStudy ? 1000 : 100;
+    var perWait = deepStudy ? 60000 : 8000;
+    var modeLabel = deepStudy ? '全局研究' : '鹰眼复盘';
     // 复盘必须在实时模式（完整 engine）上逐手推进，先归位
     if (viewIdx >= 0) gotoMove(-1);
     switchTab('kifu'); // 分析结果 / 问题手列表都在棋谱页顶部，切过去才看得到
-    var n = Math.min(seq.length, 60); // 限制手数避免过长与过度扣费
+    var n = seq.length; // 复盘整局全部手数，不再限 60 手
     setBusy(true, modeLabel + '进行中（每手 ' + perVisits + ' 次访问），共 ' + n + ' 手…');
     var wrs = [], lossList = [], chain = Promise.resolve(), prevBlack = 0.5, failed = 0, done = 0;
     lossData = [];
@@ -775,7 +775,7 @@
         ? modeLabel + '完成（每手 ' + perVisits + ' 次访问）：成功分析 ' + vals.length + ' 手' + (failed ? '，' + failed + ' 手无数据' : '') + '。'
         : modeLabel + '进行中 ' + done + '/' + n + ' 手（热力图与列表实时更新中）…';
       $('analysis-text').textContent = head + '\n' +
-        '超级鹰眼：逐手损失柱状图点任一柱即可跳到该手（可切「胜率损失 / 目数损失」）；棋盘红/橙圈与下方排行同为问题手，点圈或列表项也可跳到该手。\n' +
+        '超级鹰眼：柱状图只显示失误手，点任一柱即可跳到该手（可切「胜率损失 / 目数损失」）；棋盘红/橙圈与下方排行同为问题手，点圈或列表项也可跳到该手。\n' +
         '共标记 ' + badMoves.length + ' 处待改进。';
     }
     for (var t = 1; t <= n; t++) {
@@ -1138,8 +1138,10 @@
     var nb = 0, nw = 0;
     res.points.forEach(function (p) { if (p.color === 1) nb++; else if (p.color === 2) nw++; });
     var diff = Math.abs(nb - nw);
+    var handicap = diff > 1 && nb > nw && isHandicapLayout(res.points, res.size || size);
     var msg = '识别到 ' + res.points.length + ' 枚棋子（黑 ' + nb + ' / 白 ' + nw + '）。';
-    if (diff > 1) msg += '\n\n⚠ 黑白数量差 ' + diff + ' 枚——正常对局最多差 1 枚，这个结果一定有误！建议取消、核对修正或重拍。';
+    if (diff > 1 && handicap) msg += '\n\n让子棋布局：黑比白多 ' + diff + ' 枚（在星位上），正常。';
+    else if (diff > 1) msg += '\n\n⚠ 黑白数量差 ' + diff + ' 枚——正常对局最多差 1 枚，这个结果一定有误！建议取消、核对修正或重拍。';
     msg += '\n\n确认将按此结果开新局并落子。';
     if (!confirm(msg)) return;
     var sz = res.size || size;
@@ -1443,6 +1445,24 @@
     } catch (e) { toast('校正失败：' + e.message, 4000); }
   });
 
+  function handicapStars(n) {
+    if (n === 19) return [[3,3],[15,3],[3,15],[15,15],[3,9],[15,9],[9,3],[9,15],[9,9]];
+    if (n === 13) return [[3,3],[9,3],[3,9],[9,9],[6,6],[3,6],[6,3],[9,6],[6,9]];
+    return [[2,2],[6,2],[2,6],[6,6],[4,4],[2,4],[4,2],[6,4],[4,6]];
+  }
+  // 让子棋：黑比白多 2~9 枚，且黑子落在常见让子点（星位）上的数量足以覆盖多出的枚数
+  function isHandicapLayout(pts, nSize) {
+    var nb = 0, nw = 0;
+    (pts || []).forEach(function (p) { if (p.color === 1) nb++; else if (p.color === 2) nw++; });
+    var diff = nb - nw;
+    if (diff < 2 || diff > 9) return false;
+    var stars = handicapStars(nSize || 19), inStar = 0;
+    (pts || []).forEach(function (p) {
+      if (p.color !== 1) return;
+      for (var i = 0; i < stars.length; i++) if (stars[i][0] === p.x && stars[i][1] === p.y) { inStar++; break; }
+    });
+    return inStar >= diff;
+  }
   function scanCounts() {
     var nb = 0, nw = 0;
     (scanResult.points || []).forEach(function (p) { if (p.color === 1) nb++; else if (p.color === 2) nw++; });
@@ -1451,6 +1471,7 @@
   function updateScanCount() {
     if (!scanResult) return;
     var c = scanCounts(), diff = Math.abs(c.nb - c.nw);
+    var handicap = diff > 1 && c.nb > c.nw && isHandicapLayout(scanResult.points, scanResult.size);
     var el = $('scan-count');
     var txt;
     if (scanResult.source === 'server') {
@@ -1462,9 +1483,12 @@
         '（背景亮度 ' + scanResult.bg + '）。红/蓝圈＝黑/白子，黄圈＝把握不大请重点核对' +
         (lowN ? '（黄圈 ' + lowN + ' 处）' : '') + '；点预览图交叉点可修正，网格没对齐可用下面按钮微调。';
     }
-    if (diff > 1) txt += ' ⚠ 黑白数量差 ' + diff + ' 枚（正常对局最多差 1 枚），识别一定有误，请逐子核对或重拍！';
+    if (diff > 1) {
+      if (handicap) txt += ' （黑比白多 ' + diff + ' 枚，位于星位，按让子棋布局，正常）';
+      else txt += ' ⚠ 黑白数量差 ' + diff + ' 枚（正常对局最多差 1 枚），识别一定有误，请逐子核对或重拍！';
+    }
     el.textContent = txt;
-    el.className = 'tip' + (diff > 1 ? ' scan-bad' : '');
+    el.className = 'tip' + (diff > 1 && !handicap ? ' scan-bad' : '');
   }
   // 用当前网格重新采样（网格微调后调用）
   function resampleScan() {

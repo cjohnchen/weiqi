@@ -19,9 +19,9 @@
   var reviewTimer = null;   // 复盘翻手自动提示的防抖定时器
   var reviewSeq = 0;        // 翻手代号：每次导航+1，作废更早排队的自动分析
   var analysisSeq = 0;      // 分析请求序号，丢弃过期结果，避免快速翻手时旧结果覆盖新局面
-  var deepOn = false;       // 智子持续研究进行中（不限时间/访问，直到翻页或停止）
+  var deepOn = false;       // 智子持续研究进行中（不限时间/访问，换手不停，直到按停止）
   var deepCtl = null;       // 当前持续研究的控制器 { cancel, promise }
-  var deepSeq = 0;          // 研究会话代号：停止或翻页后作废旧回调
+  var deepSeq = 0;          // 研究会话代号：停止或切换局面后作废旧回调
   var pendingDeep = false;  // 忙时点了启动：等当前分析结束后自动启动
   var deepPaintAt = 0;      // UI 刷新节流时间戳
   var deepSig = '';         // 候选顺序签名：没变就原地更新数字，不重建列表（避免打断点击）
@@ -287,12 +287,11 @@
         }
       }
     }
-    if (busy) { toast(deepOn ? '智子研究中，翻页或点「停止智子」结束' : 'AI 正在思考…'); return; }
     // 问题手热力点可直接点击：跳到该手之前，看看当时更好的下法
     // 热力层 pointer-events:none，点击穿透到棋盘，因此在这里按坐标命中
-    // 仅在热力图可见时命中，避免影响正常对弈落子
+    // 仅在热力图可见时命中，避免影响正常对弈落子；智子研究中也能点（会跳到该手前继续研究）
     var heatVisible = $('heat-legend') && $('heat-legend').style.display !== 'none';
-    if (badMoves.length && heatVisible) {
+    if (badMoves.length && heatVisible && (deepOn || !busy)) {
       for (var bi = 0; bi < badMoves.length; bi++) {
         var bm = badMoves[bi];
         if (bm.x === p.x && bm.y === p.y) {
@@ -301,11 +300,12 @@
           if (!$('chk-autoreview') || !$('chk-autoreview').checked) {
             clearTimeout(reviewTimer); analyzeHere();
           }
-          toast('第 ' + bm.moveNo + ' 手问题手，已回到该手前，正在分析更好下法', 2400);
+          toast('第 ' + bm.moveNo + ' 手失误，已回到该手前，正在分析正确着法', 2400);
           return;
         }
       }
     }
+    if (busy) { toast(deepOn ? '智子研究中，点「停止智子」结束' : 'AI 正在思考…'); return; }
     var color = engine.currentColor;
     if ($('chk-playwhite').checked) color = engine.moves.length % 2 === 0 ? 2 : 1;
     if (viewIdx >= 0) gotoMove(-1); // 从浏览模式落子，先回到实时最新局面
@@ -357,7 +357,6 @@
   // 跳到指定手；-1 回到实时对弈
   function gotoMove(idx) {
     var total = allMoves.length;
-    if (deepOn) stopDeep(false); // 翻页即停止智子持续研究
     if (idx < 0) { viewIdx = -1; }
     else { viewIdx = Math.max(0, Math.min(total, idx)); }
     showHints = []; clearVariation();
@@ -370,7 +369,8 @@
     }
     refreshUI();
     renderLossChart();   // 柱状图上的当前手标记跟随跳转
-    scheduleAutoReview(); // 复盘浏览且开关开启时，自动分析当前局面（防抖）
+    if (deepOn) followDeep(); // 智子研究中：换手不停止，在新局面继续研究
+    else scheduleAutoReview(); // 复盘浏览且开关开启时，自动分析当前局面（防抖）
   }
 
   // 复盘翻手自动提示：开启后每停在一手就分析当前局面；拖动进度条时用防抖只分析最后一次
@@ -471,10 +471,10 @@
     pages.forEach(function (p) { p.classList.toggle('active', p.id === 'tab-' + name); });
   }
 
-  function setBusy(v, label) {
+  function setBusy(v, label, quiet) {
     busy = v;
     ['btn-ai', 'btn-hint', 'btn-review', 'btn-deep'].forEach(function (id) { if ($(id)) $(id).disabled = v; });
-    if (v) toast(label || '分析中…', 60000);
+    if (v && !quiet) toast(label || '分析中…', 60000);
     else if (pendingDeep) {
       pendingDeep = false;
       setTimeout(function () { if (!busy && !deepOn) startDeepNow(); }, 0);
@@ -589,7 +589,7 @@
   function hint() { analyzePosition('智子云分析中…'); }
   function analyzeHere() { analyzePosition('智子云分析当前局面…'); }
 
-  // ---------- 智子持续研究（棋谱某一手）：不限时间、不限访问，直到翻页或点停止 ----------
+  // ---------- 智子持续研究（当前局面）：不限时间、不限访问，换手不停，直到点「停止智子」 ----------
   function setZhiziBtn() {
     var b = $('btn-zhizi'); if (!b) return;
     b.textContent = deepOn ? '停止智子' : '启动智子';
@@ -605,27 +605,24 @@
     if (busy) setBusy(false);
     if (manual) {
       var t = $('analysis-text').textContent || '';
-      t = t.replace(/\n不限时间\/访问，持续研究中；翻页或点「停止智子」结束。\s*$/, '');
+      t = t.replace(/\n不限时间\/访问，持续研究中；换手不停，点「停止智子」才结束。?\s*$/, '');
       $('analysis-text').textContent = t + '\n已停止智子研究，以上为最后结果（可再点「启动智子」继续）。';
       toast('已停止智子研究');
     }
   }
-  function startDeepNow() {
-    if (deepOn) return;
-    if (busy) { pendingDeep = true; return; }
-    if (viewIdx < 0) {
-      toast('请先在「棋谱」里翻到要研究的一手，再点「启动智子」', 3200);
-      return;
-    }
+  // 在当前局面开始/切换持续研究（deepOn 必须已为 true）
+  function beginDeepStream(msg, toastMsg) {
+    if (deepCtl) { try { deepCtl.cancel(); } catch (e) {} deepCtl = null; }
     clearTimeout(reviewTimer); reviewSeq++; // 取消排队中的自动提示
     analysisSeq++; // 作废在途普通分析
-    deepOn = true; deepSeq++;
+    deepSeq++;
     var mySeq = deepSeq;
     deepSig = ''; deepPaintAt = 0;
     setZhiziBtn();
-    setBusy(true, '智子持续研究中…');
-    toast('智子持续研究已启动（翻页或点「停止智子」结束）', 2200); // 覆盖 setBusy 的长提示，避免浮层常驻
-    $('analysis-text').textContent = '智子研究启动中…（不限时间、不限访问数；翻页或点「停止智子」结束）';
+    setBusy(true, '智子持续研究中…', true); // 不弹 60 秒长 toast
+    if (toastMsg) toast(toastMsg, 1800);
+    $('analysis-text').textContent = msg || '智子研究启动中…（不限时间、不限访问数；换手不停，点「停止智子」才结束）';
+    renderLossChart(); // 已有鹰眼结果时保持/重绘，不要让鹰眼图消失
     var ctl = Zhizi.stream(ctxForPosition(), function (res) {
       if (!deepOn || mySeq !== deepSeq) return;
       if (!res || !res.ok) return;
@@ -635,7 +632,7 @@
     });
     deepCtl = ctl;
     ctl.promise.then(function (res) {
-      if (mySeq !== deepSeq) return; // 已停止/翻页，忽略
+      if (mySeq !== deepSeq) return; // 已停止/已切换局面，忽略
       deepOn = false; deepCtl = null;
       setZhiziBtn();
       setBusy(false);
@@ -646,6 +643,22 @@
         toast('智子研究已结束');
       }
     });
+  }
+  function startDeepNow() {
+    if (deepOn) return;
+    if (busy) { pendingDeep = true; return; }
+    if (viewIdx < 0) {
+      toast('请先在「棋谱」里翻到要研究的一手，再点「启动智子」', 3200);
+      return;
+    }
+    deepOn = true;
+    beginDeepStream(null, '智子持续研究已启动（换手自动继续，点「停止智子」结束）');
+  }
+  // 换手：不停止研究，改为在新生效的局面继续算
+  function followDeep() {
+    if (!deepOn) return;
+    beginDeepStream('智子研究：已切到第 ' + viewIdx + ' 手后，重新计算中…（换手不停，点「停止智子」结束）',
+      '已切到第 ' + viewIdx + ' 手，智子继续研究');
   }
   function toggleDeep() {
     if (deepOn) { stopDeep(true); return; }
@@ -668,9 +681,10 @@
     var coord = c.x >= 0 ? (LETTERS[c.x] + (size - c.y)) : '停一手';
     var wr = c.winrate != null ? (c.winrate * 100).toFixed(1) + '%' : '—';
     var lead = c.scoreLead != null ? ('，领先 ' + (c.scoreLead >= 0 ? '+' : '') + c.scoreLead.toFixed(1) + ' 目') : '';
+    var eagleNote = lossData.length ? ('\n鹰眼结果保留：共 ' + badMoves.length + ' 处失误，失误柱状图与排行在下方。') : '';
     $('analysis-text').textContent = '智子研究中（' + (viewIdx >= 0 ? '第 ' + viewIdx + ' 手后' : '实时') +
       ' · ' + who + '方行棋）· 已计算 ' + (c.visits || 0) + ' 次访问 · 最佳 ' + coord + '，胜率 ' + wr + lead +
-      '\n不限时间/访问，持续研究中；翻页或点「停止智子」结束。';
+      '\n不限时间/访问，持续研究中；换手不停，点「停止智子」才结束。' + eagleNote;
     // 候选列表：顺序未变时原地更新数字（不重建 DOM，避免流更新打断点击）
     var sig = top.map(function (x) { return x.x + ',' + x.y + ',' + (x.order != null ? x.order : 999); }).join('|') + '#' + selectedCand;
     if (sig === deepSig) {
@@ -839,16 +853,17 @@
     });
   }
 
-  // 超级鹰眼损失柱状图：逐手一根柱，点柱跳到该手（与问题手列表跳转语义一致）
+  // 超级鹰眼损失柱状图：只显示失误手；每 100 手一张图（柱子更宽好点按），点柱回到该手之前
   function renderLossChart() {
-    var box = $('badmove-wrap'), cv = $('loss-chart'), empty = $('eagle-empty'), body = $('eagle-body');
-    if (!box || !cv || !window.Viz) return;
+    var box = $('badmove-wrap'), wrap = $('loss-charts'), empty = $('eagle-empty'), body = $('eagle-body');
+    if (!box || !wrap || !window.Viz) return;
     var has = lossData.length > 0;
     if (empty) empty.style.display = has ? 'none' : '';
     if (body) body.style.display = has ? '' : 'none';
-    if (!has) return;
+    if (!has) { wrap.innerHTML = ''; return; }
     // 当前定位手：viewIdx 是“已显示的手数”，下一手（viewIdx+1）才是正要研究的目标
-    Viz.lossChart(cv, lossData, lossMode, viewIdx >= 0 ? viewIdx + 1 : 0, function (moveNo, item, val) {
+    var cur = viewIdx >= 0 ? viewIdx + 1 : 0;
+    var onPick = function (moveNo, item, val) {
       gotoMove(Math.max(0, moveNo - 1)); // 回到失误手之前，让 AI 给出正确着法
       if (!$('chk-autoreview') || !$('chk-autoreview').checked) {
         clearTimeout(reviewTimer); analyzeHere();
@@ -857,7 +872,32 @@
         ? (item.scoreLoss != null ? item.scoreLoss.toFixed(1) + ' 目' : '—')
         : (item.winLoss != null ? (item.winLoss * 100).toFixed(1) + ' 点' : '—');
       toast('已回到第 ' + moveNo + ' 手之前（该手' + (item.coord ? ' ' + item.coord + ' ' : '') + '损失 ' + txt + '），AI 正分析正确着法', 2800);
-    });
+    };
+    var maxMove = 0;
+    lossData.forEach(function (d) { if (d.moveNo > maxMove) maxMove = d.moveNo; });
+    var SEG = 100;
+    wrap.innerHTML = '';
+    var multi = maxMove > SEG;
+    for (var from = 1; from <= maxMove; from += SEG) {
+      var to = from + SEG - 1;
+      var seg = lossData.filter(function (d) { return d.moveNo >= from && d.moveNo <= to; });
+      if (!seg.length) continue;
+      // 本段没有失误就不画（只画有失误的 100 手段）
+      var hasBlunder = seg.some(function (d) {
+        return (d.winLoss != null && d.winLoss >= 0.10) || (d.scoreLoss != null && d.scoreLoss >= 3);
+      });
+      if (!hasBlunder) continue;
+      if (multi) {
+        var t = document.createElement('div'); t.className = 'loss-seg-title';
+        t.textContent = '第 ' + from + '–' + Math.min(to, maxMove) + ' 手';
+        wrap.appendChild(t);
+      }
+      var cv = document.createElement('canvas'); cv.className = 'loss-chart';
+      var segMax = Math.min(to, maxMove);
+      cv.title = '第 ' + from + '–' + segMax + ' 手失误：点柱回到该手之前';
+      wrap.appendChild(cv);
+      Viz.lossChart(cv, seg, lossMode, cur, onPick);
+    }
   }
   function setLossMode(m) {
     lossMode = m;

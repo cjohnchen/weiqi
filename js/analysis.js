@@ -126,7 +126,8 @@
       canvas.onclick = null; canvas.onmousemove = null; canvas.title = '';
       return;
     }
-    var bw = cw / n;
+    var bw = Math.min(cw / n, 64);            // 柱宽上限，少柱时居中不拉满
+    var x0 = padL + (cw - bw * n) / 2;
     function valOf(d) {
       var v = mode === 'score' ? d.scoreLoss : (d.winLoss != null ? d.winLoss * 100 : null);
       return (v == null || !isFinite(v) || v <= 0) ? 0 : v;
@@ -154,7 +155,7 @@
     c.restore();
     // 逐手柱
     for (var i = 0; i < n; i++) {
-      var v = vals[i], x = padL + i * bw, gap = Math.min(2, bw * 0.18);
+      var v = vals[i], x = x0 + i * bw, gap = Math.min(2, bw * 0.18);
       var top = yOf(v), bh = padT + ch - top;
       var isCur = currentMoveNo > 0 && arr[i].moveNo === currentMoveNo;
       var sevB = arr[i].sev != null ? arr[i].sev
@@ -176,7 +177,7 @@
     var stepN = bw >= 15 ? 1 : (bw >= 9 ? 2 : 4);
     for (var k = 0; k < n; k++) {
       if (k % stepN === 0 || k === n - 1) {
-        c.fillText(String(arr[k].moveNo), padL + (k + 0.5) * bw, padT + ch + 4);
+        c.fillText(String(arr[k].moveNo), x0 + (k + 0.5) * bw, padT + ch + 4);
       }
     }
     // 点击柱子 → 跳到该手（只绑一次，避免逐手刷新累积监听器）
@@ -184,14 +185,14 @@
       if (!n || typeof onPick !== 'function') return;
       var rect = canvas.getBoundingClientRect();
       var x = e.clientX - rect.left;
-      var idx = Math.floor((x - padL) / bw);
+      var idx = Math.floor((x - x0) / bw);
       if (idx < 0 || idx >= n) return;
       onPick(arr[idx].moveNo, arr[idx], valOf(arr[idx]));
     };
     canvas.onmousemove = function (e) {
       if (!n) return;
       var rect = canvas.getBoundingClientRect();
-      var idx = Math.floor((e.clientX - rect.left - padL) / bw);
+      var idx = Math.floor((e.clientX - rect.left - x0) / bw);
       if (idx < 0 || idx >= n) { canvas.title = ''; return; }
       var d = arr[idx];
       canvas.title = '第 ' + d.moveNo + ' 手' + (d.coord ? ' (' + d.coord + ')' : '') +

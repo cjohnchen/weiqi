@@ -204,3 +204,8 @@ canvas { display: block; width: 100%; height: auto; touch-action: manipulation; 
 .crop-handle[data-h="bl"] { left: -12px; bottom: -12px; cursor: nesw-resize; }
 #crop-status { margin: 4px 0; word-break: break-all; }
 .scan-bad { color: #c62828; font-weight: 600; }
+
+/* 失误柱状图：每 100 手一张 */
+.loss-charts .loss-seg-title { font-size: 11px; color: var(--muted); margin: 8px 0 2px; }
+.loss-charts .loss-seg-title:first-child { margin-top: 2px; }
+.loss-charts .loss-chart { margin-top: 0; }

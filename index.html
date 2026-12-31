@@ -103,7 +103,7 @@
             <label class="chk"><input id="chk-auto" type="checkbox"> 玩家落子后 AI 自动应手</label>
             <label class="chk"><input id="chk-playwhite" type="checkbox"> 我执白（AI 执黑先下）</label>
           </div>
-          <p class="tip">提示 / 热力图复盘的详细结果见「棋谱」页顶部「分析」区。翻手只分析当前一手（按「每手访问」，默认 500v），不会再自动跑整局；整局 1000v「全局研究」只在点棋谱页顶部按钮时执行。要深入研究某一手，点棋谱页顶部「启动智子」：不限时间、不限访问数，翻页或点「停止智子」才结束。</p>
+          <p class="tip">提示 / 热力图复盘的详细结果见「棋谱」页顶部「分析」区。翻手只分析当前一手（按「每手访问」，默认 500v），不会再自动跑整局；整局 1000v「全局研究」只在点棋谱页顶部按钮时执行。要深入研究某一手，点棋谱页顶部「启动智子」：不限时间、不限访问数，换手也不停，点「停止智子」才结束。</p>
         </div>
 
         <!-- 棋谱 -->
@@ -112,11 +112,11 @@
             <div class="analysis-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
               <span>分析（复盘 / 提示）</span>
               <span class="deep-actions">
-                <button id="btn-zhizi" class="link zz-start" title="对当前这一手持续研究：不限时间、不限访问数，翻页或再点停止">启动智子</button>
+                <button id="btn-zhizi" class="link zz-start" title="对当前局面持续研究：不限时间、不限访问数，换手也不停，点「停止智子」才结束">启动智子</button>
                 <button id="btn-deep" class="link" title="整局逐手 1000v 深度研究，耗时较长，仅点击后执行">全局研究 1000v</button>
               </span>
             </div>
-            <div id="analysis-text">载入棋谱后，翻手会自动分析当前局面；候选点标在棋盘上（中文一~五），点候选点或下方候选行看后续下法。要做深入研究时，点右上角「启动智子」：对当前这一手不限时间、不限访问数持续计算，翻页或点「停止智子」为止。</div>
+            <div id="analysis-text">载入棋谱后，翻手会自动分析当前局面；候选点标在棋盘上（中文一~五），点候选点或下方候选行看后续下法。要做深入研究时，点右上角「启动智子」：对当前局面不限时间、不限访问数持续计算，换手也不停，点「停止智子」才结束。</div>
             <div id="cand-list" class="cand-list"></div>
             <div id="var-box" class="var-box" style="display:none">
               <div class="var-head"><span id="var-title">后续变化</span><button id="var-clear" class="link">清除变化</button></div>
@@ -140,8 +140,8 @@
                 <button id="btn-eagle-run" class="btn accent" style="margin-top:8px">开始鹰眼分析（100v 逐手，整局）</button>
               </div>
               <div id="eagle-body" style="display:none">
-                <canvas id="loss-chart" class="loss-chart" title="只显示失误手，点柱跳到该手"></canvas>
-                <p class="tip" style="margin:4px 0 0">只画失误手（胜率掉 ≥10 点 或 目数掉 ≥3 目）：<b>点任一柱回到该手之前</b>，让 AI 给出正确着法对比研究；黄/橙/红＝轻/中/重，蓝点＝当前定位手，柱下数字＝手数。</p>
+                <div id="loss-charts" class="loss-charts"></div>
+                <p class="tip" style="margin:4px 0 0">只画失误手（胜率掉 ≥10 点 或 目数掉 ≥3 目），<b>每 100 手一张图</b>（柱子更宽好点）：<b>点任一柱回到该手之前</b>，让 AI 给出正确着法对比研究；黄/橙/红＝轻/中/重，蓝点＝当前定位手，柱下数字＝手数。</p>
                 <div class="curve-title" style="margin-top:8px">失误手排行（点一项或棋盘圈回到该手之前，看正确着法）</div>
                 <div id="badmove-list" class="badmove-list"></div>
               </div>
@@ -201,7 +201,7 @@
         <div class="tab-page" id="tab-settings">
           <div class="group">
             <div class="setting-title">关于</div>
-            <p class="tip">围棋助手 v1.22 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
+            <p class="tip">围棋助手 v1.23 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
           </div>
           <div class="group">
             <div class="setting-title">算力来源</div>

@@ -118,33 +118,89 @@
   }
 
   // 在投影上搜索网格 (p0, cell)：让 size 条线位置上的暗线响应和最大；检测不到则回退默认
-  function fitAxis(prof, len, size, defP0, defCell) {
-    function scoreOf(p0, cell) {
+  // 约束：用户点的是最外交叉点，19 条线应基本覆盖整幅（第一条在 10% 内，最后一条在 90%~101%）
+  function fitAxis(prof, len, size, defP0, defCell, fixedCell) {
+    function scoreOf(pr, p0, cell) {
       var s = 0;
       for (var k = 0; k < size; k++) {
         var idx = Math.round(p0 + k * cell);
         if (idx <= 0 || idx >= len - 1) continue;
-        var m = prof[idx];
-        if (prof[idx - 1] > m) m = prof[idx - 1];
-        if (prof[idx + 1] > m) m = prof[idx + 1];
+        var m = pr[idx];
+        if (pr[idx - 1] > m) m = pr[idx - 1];
+        if (pr[idx + 1] > m) m = pr[idx + 1];
         s += m;
       }
       return s;
     }
-    var best = { p0: defP0, cell: defCell, score: scoreOf(defP0, defCell) };
-    var cellLo = Math.max(8, (len * 0.70) / (size - 1));
-    var cellHi = Math.min(len * 0.98, (len * 1.02) / (size - 1));
-    var p0Hi = Math.min(len * 0.16, len - (size - 1) * cellLo);
-    for (var cell = cellLo; cell <= cellHi + 1e-6; cell += 0.5) {
-      var maxP0 = Math.min(p0Hi, len - 1 - (size - 1) * cell);
-      for (var p0 = 0; p0 <= maxP0; p0 += 1) {
-        var sc = scoreOf(p0, cell);
-        if (sc > best.score) best = { p0: p0, cell: cell, score: sc };
-      }
+    // 轻度平滑，压掉像素级噪声
+    var sp = new Float32Array(len);
+    for (var si = 0; si < len; si++) {
+      sp[si] = (prof[si] + (si > 0 ? prof[si - 1] : 0) + (si + 1 < len ? prof[si + 1] : 0)) / 3;
     }
-    var defScore = scoreOf(defP0, defCell);
-    if (best.score < defScore * 1.03) return { p0: defP0, cell: defCell, ok: false };
-    return { p0: best.p0, cell: best.cell, ok: true };
+    function scoreS(p0, cell) { return scoreOf(sp, p0, cell); }
+    var best = { p0: defP0, cell: fixedCell || defCell, score: scoreS(defP0, fixedCell || defCell) };
+    var p0Hi = len * 0.12;
+    if (fixedCell) p0Hi = Math.min(p0Hi, Math.max(0, len - (size - 1) * fixedCell));
+    if (fixedCell) {
+      for (var p0a = 0; p0a <= p0Hi; p0a += 1) {
+        var sca = scoreS(p0a, fixedCell);
+        if (sca > best.score) best = { p0: p0a, cell: fixedCell, score: sca };
+      }
+    } else {
+      var endLo = len * 0.86, endHi = Math.min(len * 1.005, len - 1);
+      function scan(maxP0, cur) {
+        var b = cur;
+        for (var p0 = 0; p0 <= maxP0; p0 += 1) {
+          for (var end = endLo; end <= endHi; end += 1) {
+            var cell = (end - p0) / (size - 1);
+            if (cell < 8) continue;
+            var sc = scoreS(p0, cell);
+            if (sc > b.score) b = { p0: p0, cell: cell, score: sc };
+          }
+        }
+        return b;
+      }
+      var wide = scan(p0Hi, best);
+      // 用户点的是最外侧交叉点：优先“网格贴近画幅边缘”的解（p0 ≤ 8%），除非远处的解明显更优
+      var narrow = scan(Math.min(p0Hi, len * 0.08), { p0: defP0, cell: defCell, score: scoreS(defP0, defCell) });
+      best = (narrow.score >= wide.score * 0.9) ? narrow : wide;
+    }
+    // 局部峰 refine：每条预测线在 ±4px 找响应最大处，再最小二乘重估 (p0, cell)，做两轮
+    function refine(p0, cell) {
+      for (var it = 0; it < 3; it++) {
+        var win = Math.max(4, Math.round(cell * 0.36));
+        var ks = [], xs = [];
+        for (var k = 0; k < size; k++) {
+          var exp = p0 + k * cell;
+          var lo = Math.max(1, Math.round(exp) - win), hi = Math.min(len - 2, Math.round(exp) + win);
+          var bi = -1, bv = 0;
+          for (var i = lo; i <= hi; i++) {
+            if (sp[i] > bv) { bv = sp[i]; bi = i; }
+          }
+          if (bi > 0) { ks.push(k); xs.push(bi); }
+        }
+        if (ks.length < size * 0.6) break;
+        var nn = ks.length, sk = 0, sx = 0, skk = 0, skx = 0;
+        for (var j = 0; j < nn; j++) {
+          sk += ks[j]; sx += xs[j]; skk += ks[j] * ks[j]; skx += ks[j] * xs[j];
+        }
+        var den = nn * skk - sk * sk;
+        if (Math.abs(den) < 1e-9) break;
+        var bb = (nn * skx - sk * sx) / den, aa = (sx - bb * sk) / nn;
+        if (bb < 8) break;
+        p0 = aa; cell = bb;
+      }
+      return { p0: p0, cell: cell };
+    }
+    var rf = refine(best.p0, best.cell);
+    var rfScore = scoreS(rf.p0, rf.cell);
+    // 只接受“同相位”的细化（偏移 < 0.45 格、间距变化 < 6%），防止被周期别名带偏一格
+    var samePhase = Math.abs(rf.p0 - best.p0) < 0.45 * best.cell &&
+      Math.abs(rf.cell - best.cell) < 0.06 * best.cell;
+    if (samePhase && rfScore >= best.score * 0.96) best = { p0: rf.p0, cell: rf.cell, score: rfScore };
+    var defScore = scoreS(defP0, fixedCell || defCell);
+    if (best.score < defScore * 1.03) return { p0: defP0, cell: fixedCell || defCell, score: defScore, ok: false };
+    return { p0: best.p0, cell: best.cell, score: best.score, ok: true };
   }
 
   function median(arr) {
@@ -166,32 +222,50 @@
     for (var i = 0, p = 0; i < W * HH; i++, p += 4) {
       gray[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
     }
-    var fitX = fitAxis(lineProfile(gray, W, HH, true), W, size, defMargin, defCell);
-    var fitY = fitAxis(lineProfile(gray, W, HH, false), HH, size, defMargin, defCell);
+    var profX = lineProfile(gray, W, HH, true);
+    var profY = lineProfile(gray, W, HH, false);
+    var fitX = fitAxis(profX, W, size, defMargin, defCell, 0);
+    var fitY = fitAxis(profY, HH, size, defMargin, defCell, 0);
+    // 棋盘是方的，两个方向间距必须接近；若不一致，用分数高的一轴作为共同间距重搜另一轴
+    if (fitX.cell / fitY.cell > 1.12 || fitY.cell / fitX.cell > 1.12) {
+      if (fitX.score >= fitY.score) {
+        fitY = fitAxis(profY, HH, size, defMargin, defCell, fitX.cell);
+        fitX = fitAxis(profX, W, size, defMargin, defCell, fitY.cell);
+      } else {
+        fitX = fitAxis(profX, W, size, defMargin, defCell, fitY.cell);
+        fitY = fitAxis(profY, HH, size, defMargin, defCell, fitX.cell);
+      }
+    }
     var mx = fitX.p0, my = fitY.p0, cx = fitX.cell, cy = fitY.cell;
 
-    var r = Math.max(4, Math.round(Math.min(cx, cy) * 0.40));
+    var r = Math.max(4, Math.round(Math.min(cx, cy) * 0.46));
+    var rIn = r * 0.68, rRingIn = r * 0.80;
     var nodes = [];
     for (var gy = 0; gy < size; gy++) {
       for (var gx = 0; gx < size; gx++) {
         var px0 = mx + gx * cx, py0 = my + gy * cy;
         var n = 0, sr = 0, sg = 0, sb = 0, sL = 0;
+        var nRing = 0, nIn = 0;
+        var lums = [];
         for (var dy = -r; dy <= r; dy += 1) {
           for (var dx = -r; dx <= r; dx += 1) {
-            if (dx * dx + dy * dy > r * r) continue;
+            var d2 = dx * dx + dy * dy;
+            if (d2 > r * r) continue;
             var x = Math.round(px0 + dx), y = Math.round(py0 + dy);
             if (x < 0 || y < 0 || x >= W || y >= HH) continue;
             var pp = (y * W + x) * 4;
             var R = d[pp], G = d[pp + 1], B = d[pp + 2];
             var L = 0.299 * R + 0.587 * G + 0.114 * B;
-            sr += R; sg += G; sb += B; sL += L; n++;
+            sr += R; sg += G; sb += B; sL += L; lums.push(L); n++;
+            if (d2 >= rRingIn * rRingIn) nRing++;
+            else if (d2 <= rIn * rIn) nIn++;
           }
         }
         if (!n) { nodes.push(null); continue; }
         var mr = sr / n, mg = sg / n, mb = sb / n;
         var maxc = Math.max(mr, mg, mb), minc = Math.min(mr, mg, mb);
         nodes.push({
-          r: mr, g: mg, b: mb, L: sL / n,
+          r: mr, g: mg, b: mb, L: sL / n, lums: lums, nRing: nRing, nIn: nIn,
           sat: maxc > 0 ? (maxc - minc) / maxc : 0,
           warm: mr - mb,
           x: gx, y: gy
@@ -208,15 +282,56 @@
       sat: median(bgSet.map(function (q) { return q.sat; }))
     };
 
+    // 印刷棋谱的白子是「白底+黑圈+黑字」，和纸色几乎一样亮，必须靠圆环/数字的暗像素识别
     function classify(nd, ref) {
       var L = nd.L, sat = nd.sat;
-      if (L < ref.L * 0.66 || L < ref.L - 46) return 1;   // 黑子：比木色暗很多
-      if ((L > ref.L + 12 && sat < ref.sat * 0.66) || L > ref.L + 58) return 2; // 白子：亮且偏中性
+      var darkFrac = nd.darkFrac != null ? nd.darkFrac : 0;
+      // 黑子：整体很暗，或暗像素占多数
+      if (L < ref.L * 0.66 || L < ref.L - 46 || darkFrac > 0.52) return 1;
+      // 线稿/印刷白子：整圈都有暗边（ringCov 高），内部仍亮
+      if (nd.ringCov != null && nd.ringCov > 0.58) return 2;
+      // 木色/实体白子：亮圆盘、偏中性
+      if ((L > ref.L + 12 && sat < ref.sat * 0.66) || L > ref.L + 58) return 2;
       return 0;
     }
 
-    // 第一遍：全局背景分类，用来找"空点"
-    nodes.forEach(function (nd) { if (nd) nd.c1 = classify(nd, bg); });
+    // 第一遍：全局背景分类，用来找"空点"（先算暗像素比例指标）
+    nodes.forEach(function (nd) {
+      if (!nd) return;
+      // 计算该点的暗像素比例 / 环带暗比例
+      var px0 = mx + nd.x * cx, py0 = my + nd.y * cy;
+      var dth = bg.L * 0.72;
+      var nDark = 0, nRing = 0, nRingDark = 0;
+      for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+          var d2 = dx * dx + dy * dy;
+          if (d2 > r * r) continue;
+          var xx = Math.round(px0 + dx), yy = Math.round(py0 + dy);
+          if (xx < 0 || yy < 0 || xx >= W || yy >= HH) continue;
+          var Lv = lumAt(d, W, xx, yy);
+          if (Lv < dth) nDark++;
+          if (d2 >= rRingIn * rRingIn) { nRing++; if (Lv < dth) nRingDark++; }
+        }
+      }
+      nd.darkFrac = nd.n ? nDark / nd.n : 0;
+      nd.ringDark = nRing ? nRingDark / nRing : 0;
+      // 环向覆盖率：在几个半径上取 24 个角度，看有多少角度是暗的（白子圆环整圈都暗，空点只有十字线）
+      var cov = 0;
+      var radii = [0.34, 0.38, 0.42, 0.46];
+      for (var ri = 0; ri < radii.length; ri++) {
+        var rr0 = r * radii[ri], ndk = 0, na = 0;
+        for (var ai = 0; ai < 24; ai++) {
+          var ang = ai * Math.PI * 2 / 24;
+          var ax = Math.round(px0 + Math.cos(ang) * rr0), ay = Math.round(py0 + Math.sin(ang) * rr0);
+          if (ax < 0 || ay < 0 || ax >= W || ay >= HH) continue;
+          na++;
+          if (lumAt(d, W, ax, ay) < dth) ndk++;
+        }
+        if (na) cov = Math.max(cov, ndk / na);
+      }
+      nd.ringCov = cov;
+      nd.c1 = classify(nd, bg);
+    });
 
     // 局部背景：用周围空点的平均色，缓解光照一边亮一边暗
     var RAD = 2;

@@ -1025,11 +1025,53 @@
       toast('启动失败：' + e.message, 4500);
     });
   }
+  function renderYikeItems(items, autoHint) {
+    var box = $('yike-list');
+    if (!box) return;
+    box.style.display = '';
+    if (!items || !items.length) {
+      box.innerHTML = '<div class="tip" style="padding:8px">暂无直播对局，可直接输入房间号用上方「开始同步」</div>';
+      return;
+    }
+    items.sort(function (a, b) { return (b.status === 2 ? 1 : 0) - (a.status === 2 ? 1 : 0); });
+    box.innerHTML = '';
+    items.slice(0, 20).forEach(function (it) {
+      var row = document.createElement('div');
+      row.className = 'yike-item';
+      var main = document.createElement('div'); main.className = 'yk-main';
+      var nm = document.createElement('div'); nm.className = 'yk-name'; nm.textContent = it.name || ('房间 ' + it.id);
+      var sub = document.createElement('div'); sub.className = 'yk-sub';
+      sub.textContent = (it.black || '?') + ' vs ' + (it.white || '?') + ' · ' + (it.hands || 0) + ' 手 · 房间 ' + it.id;
+      main.appendChild(nm); main.appendChild(sub);
+      var tag = document.createElement('span');
+      tag.className = 'yk-tag' + (it.status === 2 ? ' on' : '');
+      tag.textContent = it.status === 2 ? '直播中' : '已结束';
+      row.appendChild(main); row.appendChild(tag);
+      row.onclick = function () { $('yike-url').value = it.id; startYike(it.id); };
+      box.appendChild(row);
+    });
+    if (autoHint) toast('点下面「直播中」的一项即可开始同步', 2800);
+  }
+  function loadYikeList(autoHint) {
+    var box = $('yike-list');
+    if (!box) return;
+    box.style.display = '';
+    box.innerHTML = '<div class="tip" style="padding:8px">正在获取弈客直播列表…</div>';
+    if (!window.Yike || !Yike.fetchList) { box.innerHTML = '<div class="tip" style="padding:8px">当前版本不支持直播列表</div>'; return; }
+    Yike.fetchList().then(function (items) {
+      renderYikeItems(items, autoHint);
+    }).catch(function (e) {
+      box.innerHTML = '<div class="tip" style="padding:8px">获取直播列表失败：' + ((e && e.message) || e) + '。可改用房间号（示例 186592）直接同步。</div>';
+    });
+  }
+  bind('btn-yike-list', function () { loadYikeList(false); });
   bind('btn-yike', function () {
     var input = $('yike-url').value.trim();
     if (!input) {
-      toast('请先在输入框粘贴弈客直播链接，或输入房间号（如 186592）', 3800);
-      $('yike-url').focus();
+      toast('没填房间号：已帮你列出正在直播的对局，点一项即可', 3200);
+      loadYikeList(true);
+      var box = $('yike-list');
+      if (box && box.scrollIntoView) { try { box.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {} }
       return;
     }
     startYike(input);

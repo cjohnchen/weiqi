@@ -172,3 +172,14 @@ canvas { display: block; width: 100%; height: auto; touch-action: manipulation; 
 .eagle-empty { margin: 6px 0 2px; padding: 12px 10px; text-align: center; border: 1px dashed var(--border); border-radius: 8px; }
 .eagle-empty .btn { display: inline-block; }
 .code, code { font-family: monospace; font-size: 11px; word-break: break-all; }
+
+/* 弈客直播列表 */
+.yike-list { max-height: 280px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; margin-top: 6px; }
+.yike-item { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.yike-item:last-child { border-bottom: none; }
+.yike-item:active { background: #f5f7fa; }
+.yk-main { flex: 1; min-width: 0; }
+.yk-name { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.yk-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.yk-tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: rgba(128,128,128,.14); color: var(--muted); flex-shrink: 0; }
+.yk-tag.on { background: #e8f8ef; color: #1a7f4b; font-weight: 600; }

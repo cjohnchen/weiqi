@@ -427,7 +427,7 @@
     size = sz || parseInt($('sel-size').value, 10) || 19;
     komi = km != null ? km : parseFloat($('inp-komi').value) || 7.5;
     engine = new GoBoard.Engine(size);
-    allMoves = []; viewIdx = -1; gameSetup = []; badMoves = []; lossData = []; playerNames = { black: '', white: '' };
+    allMoves = []; viewIdx = -1; gameSetup = []; badMoves = []; lossData = []; lastCurveVals = null; playerNames = { black: '', white: '' };
     if ($('chk-playwhite').checked) {
       // AI 执黑，先落一子
       aiMove(true);
@@ -472,7 +472,7 @@
     gameSetup = (k.setup || []).slice();
     viewIdx = allMoves.length; // 浏览模式，先看终局，可往前拖
     playerNames = { black: k.black || '', white: k.white || '' }; // 有棋手名就显示在棋盘上方黑白处
-    badMoves = []; lossData = [];
+    badMoves = []; lossData = []; lastCurveVals = null;
     showHints = []; lastAnalysis = null; clearVariation();
     $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
     renderLossChart(); // 无数据时显示超级鹰眼空态与「开始鹰眼分析」按钮
@@ -505,6 +505,8 @@
     var tabs = document.querySelectorAll('.tab'), pages = document.querySelectorAll('.tab-page');
     tabs.forEach(function (t) { t.classList.toggle('active', t.getAttribute('data-tab') === name); });
     pages.forEach(function (p) { p.classList.toggle('active', p.id === 'tab-' + name); });
+    // 切回棋谱页时重画鹰眼柱状图/曲线：页面隐藏期间 WebView 可能把 canvas 像素丢掉
+    if (name === 'kifu') repaintEagleCharts();
   }
 
   function setBusy(v, label, quiet) {
@@ -759,6 +761,8 @@
     draw();
     renderVariation(c, i);
     Viz.candidates($('cand-list'), lastAnalysis, size, pickCandidate, selectedCand);
+    // 看变化图时把下面鹰眼柱状图同步重画一次：防止 WebView 滚动/切页后画布变空白（图“不见了”）
+    if (lossData.length) renderLossChart();
   }
   // 从候选列表点选：候选列表在「棋谱」页、棋盘在页面顶部，棋盘若滚出视野就滚回去，
   // 保证点完候选能直接看到棋盘上的变化图
@@ -816,6 +820,7 @@
     // 边算边画：每分析完一手就把当前热力/曲线/列表刷出来，不用等整局跑完
     function paintLive(finished) {
       var vals = wrs.map(function (o) { return o.v; });
+      lastCurveVals = vals.slice();
       renderChart(vals, seq.length);
       if (vals.length) { $('curve-wrap').style.display = ''; Viz.curve($('curve'), vals); }
       // 首次分析：边算边出；重跑且有旧结果：算完（finished）才替换旧鹰眼图
@@ -897,14 +902,20 @@
     });
   }
 
-  // 超级鹰眼损失柱状图：只显示失误手；每 100 手一张图（柱子更宽好点按），点柱回到该手之前
+  // 超级鹰眼损失柱状图：只显示失误手；每 10 根柱一张图（柱子更宽好点按），点柱回到该手之前
+  var lastCurveVals = null; // 最近一次胜率曲线数据（画布被 WebView 丢弃后重画用）
+  var chartPaintTimer = 0;  // 回到可见时重画柱状图/曲线的节流定时器
   function renderLossChart() {
-    var box = $('badmove-wrap'), wrap = $('loss-charts'), empty = $('eagle-empty'), body = $('eagle-body');
-    if (!box || !wrap || !window.Viz) return;
+    var wrap = $('loss-charts'), empty = $('eagle-empty'), body = $('eagle-body');
+    if (!$('badmove-wrap') || !wrap || !window.Viz) return;
     var has = lossData.length > 0;
     if (empty) empty.style.display = has ? 'none' : '';
     if (body) body.style.display = has ? '' : 'none';
     if (!has) { wrap.innerHTML = ''; return; }
+    // 棋谱页被隐藏（画布宽度为 0）时先不画：等切回棋谱页/滚回可见由 repaintEagleCharts 重画，
+    // 避免在隐藏状态下建出尺寸不对或画不出来的空画布
+    var tab = $('tab-kifu');
+    if (tab && !tab.classList.contains('active')) return;
     // 当前定位手：viewIdx 是“已显示的手数”，下一手（viewIdx+1）才是正要研究的目标
     var cur = viewIdx >= 0 ? viewIdx + 1 : 0;
     var onPick = function (moveNo, item, val) {
@@ -921,27 +932,50 @@
     var blunders = lossData.filter(function (d) {
       return (d.winLoss != null && d.winLoss >= 0.10) || (d.scoreLoss != null && d.scoreLoss >= 3);
     }).sort(function (a, b) { return a.moveNo - b.moveNo; });
-    wrap.innerHTML = '';
-    if (!blunders.length) {
-      var cv0 = document.createElement('canvas'); cv0.className = 'loss-chart';
-      wrap.appendChild(cv0);
-      Viz.lossChart(cv0, blunders, lossMode, cur, onPick);
+    // 先在文档片段里把新图全部画好，再整体替换：中途出错也不会把旧柱状图清空（避免“一重绘就没了”）
+    var frag = document.createDocumentFragment();
+    try {
+      if (!blunders.length) {
+        var cv0 = document.createElement('canvas'); cv0.className = 'loss-chart';
+        frag.appendChild(cv0);
+        Viz.lossChart(cv0, blunders, lossMode, cur, onPick);
+      } else {
+        var PER = 10, totalB = blunders.length, multi = totalB > PER;
+        for (var i0 = 0; i0 < totalB; i0 += PER) {
+          var chunk = blunders.slice(i0, i0 + PER);
+          if (multi) {
+            var t = document.createElement('div'); t.className = 'loss-seg-title';
+            t.textContent = '失误 ' + (i0 + 1) + '–' + (i0 + chunk.length) +
+              '（第 ' + chunk[0].moveNo + '–' + chunk[chunk.length - 1].moveNo + ' 手）';
+            frag.appendChild(t);
+          }
+          var cv = document.createElement('canvas'); cv.className = 'loss-chart';
+          cv.title = '点柱回到该手之前（看 AI 正确着法）';
+          frag.appendChild(cv);
+          Viz.lossChart(cv, chunk, lossMode, cur, onPick);
+        }
+      }
+    } catch (e) {
+      // 绘制异常：保留旧图，不清空
       return;
     }
-    var PER = 10, totalB = blunders.length, multi = totalB > PER;
-    for (var i0 = 0; i0 < totalB; i0 += PER) {
-      var chunk = blunders.slice(i0, i0 + PER);
-      if (multi) {
-        var t = document.createElement('div'); t.className = 'loss-seg-title';
-        t.textContent = '失误 ' + (i0 + 1) + '–' + (i0 + chunk.length) +
-          '（第 ' + chunk[0].moveNo + '–' + chunk[chunk.length - 1].moveNo + ' 手）';
-        wrap.appendChild(t);
+    wrap.innerHTML = '';
+    wrap.appendChild(frag);
+  }
+  // 柱状图 / 胜率曲线画在 canvas 上；手机 WebView 把滚出视野或隐藏页面的画布丢了像素后，元素还在但会是空白。
+  // 回到可见（滚动停下 / 切回棋谱页 / 回到前台）时强制重画一次，保证图一直在。
+  function repaintEagleCharts() {
+    if (chartPaintTimer) return;
+    chartPaintTimer = setTimeout(function () {
+      chartPaintTimer = 0;
+      var tab = $('tab-kifu');
+      if (!tab || !tab.classList.contains('active')) return;
+      if (lossData.length) renderLossChart();
+      if (lastCurveVals && $('curve-wrap') && $('curve-wrap').style.display !== 'none' && window.Viz) {
+        try { Viz.curve($('curve'), lastCurveVals); } catch (e) {}
       }
-      var cv = document.createElement('canvas'); cv.className = 'loss-chart';
-      cv.title = '点柱回到该手之前（看 AI 正确着法）';
-      wrap.appendChild(cv);
-      Viz.lossChart(cv, chunk, lossMode, cur, onPick);
-    }
+      if (badMoves.length && window.Viz) { try { Viz.heat($('heat-layer'), viewBoard(), badMoves); } catch (e) {} }
+    }, 150);
   }
   function setLossMode(m) {
     lossMode = m;
@@ -963,7 +997,7 @@
     gameSetup = (game.setup || []).slice();
     viewIdx = allMoves.length;
     playerNames = { black: game.black || '', white: game.white || '' };
-    badMoves = []; lossData = []; showHints = []; lastAnalysis = null; clearVariation();
+    badMoves = []; lossData = []; lastCurveVals = null; showHints = []; lastAnalysis = null; clearVariation();
     $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
     renderLossChart(); $('curve-wrap').style.display = 'none';
     $('heat-legend').style.display = 'none';
@@ -1197,7 +1231,7 @@
   bind('btn-clearheat', function () {
     Viz.clearHeat($('heat-layer')); $('heat-legend').style.display = 'none';
     $('curve-wrap').style.display = 'none';
-    badMoves = []; lossData = []; $('badmove-list').innerHTML = '';
+    badMoves = []; lossData = []; lastCurveVals = null; $('badmove-list').innerHTML = '';
     renderLossChart();
   });
   bind('btn-eagle-run', function () { review(false); });
@@ -1807,6 +1841,11 @@
     renderKifuList();
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
+    // 滚动停下 / 回到前台时重画鹰眼柱状图与曲线（WebView 滚出视野后画布可能变空白）
+    var mainEl = document.querySelector('.main');
+    if (mainEl) mainEl.addEventListener('scroll', repaintEagleCharts, { passive: true });
+    window.addEventListener('scroll', repaintEagleCharts, { passive: true });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) repaintEagleCharts(); });
     newGame(19, 7.5);
     updateNav();
   }

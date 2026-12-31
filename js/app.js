@@ -247,15 +247,15 @@
       var nm = allMoves[viewIdx];
       if (nm && nm.x >= 0 && nm.y >= 0 && nm.x < n && nm.y < n) {
         var gx = pad + nm.x * step, gy = pad + nm.y * step;
-        // 是否与 AI 候选点（棋盘上显示的一~五）重合
+        // 是否与 AI 前二选（候选一、候选二）重合；与三~五选重合不算
         var inCand = false;
-        var cn = Math.min(showHints.length, 5);
+        var cn = Math.min(showHints.length, 2);
         for (var ci = 0; ci < cn; ci++) {
           var h0 = showHints[ci];
           if (h0 && h0.x === nm.x && h0.y === nm.y) { inCand = true; break; }
         }
         if (inCand) {
-          // 与候选重合：保持原来的金色三角（落点上方，尖端朝下指向落点）
+          // 与前二选重合：保持原来的金色三角（落点上方，尖端朝下指向落点）
           var tw = R * 0.62, top = gy - R * 1.65, tip = gy - R * 0.78;
           ctx.save();
           ctx.lineJoin = 'round';
@@ -266,7 +266,7 @@
           ctx.lineWidth = Math.max(1.6, W / 280); ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke();
           ctx.restore();
         } else {
-          // 不在候选内：直接在该处画一枚棋子（实战下一手，黑/白按该手颜色），内部加一个金色三角
+          // 不在前二选内（含三~五选或完全不在候选）：直接在该处画棋子（实战下一手，黑/白按该手颜色），内部加一个金色三角
           var sgrad = ctx.createRadialGradient(gx - R * .32, gy - R * .36, R * .06, gx + R * .07, gy + R * .09, R * 1.06);
           if (nm.color === 1) {
             sgrad.addColorStop(0, '#73777b'); sgrad.addColorStop(.26, '#32363a');

@@ -542,7 +542,7 @@
     $('curve-wrap').style.display = 'none'; $('heat-legend').style.display = 'none';
     if (window.Viz) Viz.clearHeat($('heat-layer'));
     refreshUI();
-    switchTab('play');
+    switchTab('kifu');
     toast('已载入：' + k.name + '（拖动进度条复盘，共 ' + allMoves.length + ' 手）');
     scheduleAutoReview();
   }
@@ -1079,7 +1079,7 @@
     $('heat-legend').style.display = 'none';
     if (window.Viz) Viz.clearHeat($('heat-layer'));
     refreshUI();
-    if (!liveSyncedOnce) { liveSyncedOnce = true; switchTab('play'); }
+    if (!liveSyncedOnce) { liveSyncedOnce = true; switchTab('kifu'); }
     toast('弈客直播：' + title + '（已同步 ' + allMoves.length + ' 手）');
     scheduleAutoReview();
   }
@@ -1333,7 +1333,7 @@
             var name = '野狐·' + g.black + 'vs' + g.white + '·' + g.date.slice(5);
             var k = Ku.importSgf(sgf, name);
             renderKifuList(); loadKifu(k.id);
-            toast('已导入：' + name); switchTab('play');
+            toast('已导入：' + name); switchTab('kifu');
           }).catch(function (e) { btn.disabled = false; btn.textContent = '导入'; toast('取棋谱失败：' + e.message, 4000); });
         };
         row.appendChild(btn); box.appendChild(row);
@@ -1366,7 +1366,7 @@
     refreshUI(); saveCurrent();
     toast('已落子 ' + (res.points.length - failed) + ' 枚' + (failed ? '，跳过 ' + failed + ' 处冲突' : '') +
       (res.mock ? '（示例数据）' : '，请逐子核对'));
-    switchTab('play');
+    switchTab('kifu');
   }
   // ---------- 棋盘同步（斜拍透视校正）----------
   var scanCorners = [], scanResult = null, scanBaseImg = null;

@@ -4,6 +4,7 @@
  *   candidates(el, res, size, onPick, selectedIdx)  候选着法列表（可点选看变化）
  *   curve(canvas, blackWr[])     胜率曲线（黑方视角 0-1）
  *   heat(canvas, engine, losses) 问题手热力（losses: [{x,y,loss}]）
+ *   lossChart(canvas, data, mode, currentMoveNo, onPick) 超级鹰眼损失柱状图（逐手，点柱跳该手）
  *   clearHeat(canvas)            清除热力
  */
 (function () {
@@ -96,5 +97,92 @@
   }
   function clearHeat(canvas) { if (canvas) { var c = canvas.getContext('2d'); c.clearRect(0, 0, canvas.width, canvas.height); } }
 
-  window.Viz = { candidates: candidates, curve: curve, heat: heat, clearHeat: clearHeat };
+  // 超级鹰眼损失柱状图：逐手一根柱（win=胜率损失百分点，score=目数损失），点柱回调 onPick(moveNo)
+  // data: [{moveNo, winLoss, scoreLoss, coord, color}]
+  function lossChart(canvas, data, mode, currentMoveNo, onPick) {
+    if (!canvas) return;
+    var dpr = window.devicePixelRatio || 1;
+    var w = canvas.clientWidth || 320, h = canvas.clientHeight || 112;
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    var c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, w, h);
+    var arr = (data || []).slice().sort(function (a, b) { return a.moveNo - b.moveNo; });
+    var n = arr.length;
+    var padL = 24, padR = 6, padT = 12, padB = 18;
+    var cw = Math.max(20, w - padL - padR), ch = Math.max(20, h - padT - padB);
+    var bw = n ? cw / n : cw;
+    function valOf(d) {
+      var v = mode === 'score' ? d.scoreLoss : (d.winLoss != null ? d.winLoss * 100 : null);
+      return (v == null || !isFinite(v) || v <= 0) ? 0 : v;
+    }
+    var vals = arr.map(valOf);
+    var maxV = Math.max.apply(null, [mode === 'score' ? 3 : 10].concat(vals));
+    maxV *= 1.12;
+    var yOf = function (v) { return padT + ch - Math.max(0, Math.min(1, v / maxV)) * ch; };
+    // 网格与阈值参考线
+    c.font = '10px sans-serif'; c.textAlign = 'right'; c.textBaseline = 'middle';
+    [0, maxV / 2, maxV].forEach(function (v) {
+      var y = yOf(v);
+      c.strokeStyle = 'rgba(128,128,128,.22)'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(padL, y); c.lineTo(w - padR, y); c.stroke();
+      c.fillStyle = '#888'; c.fillText(v.toFixed(mode === 'score' ? 1 : 0), padL - 3, y);
+    });
+    if (mode !== 'score') {
+      c.save(); c.setLineDash([3, 3]);
+      [5, 10].forEach(function (th) {
+        if (th >= maxV) return;
+        var y = yOf(th);
+        c.strokeStyle = th >= 10 ? 'rgba(192,57,43,.45)' : 'rgba(230,126,34,.40)';
+        c.beginPath(); c.moveTo(padL, y); c.lineTo(w - padR, y); c.stroke();
+      });
+      c.restore();
+    }
+    // 逐手柱
+    for (var i = 0; i < n; i++) {
+      var v = vals[i], x = padL + i * bw, gap = Math.min(2, bw * 0.18);
+      var top = yOf(v), bh = padT + ch - top;
+      var isCur = currentMoveNo > 0 && arr[i].moveNo === currentMoveNo;
+      var col = v <= 0 ? 'rgba(140,140,140,.26)'
+        : (mode === 'score'
+          ? (v >= 3 ? '#c0392b' : (v >= 1 ? '#e67e22' : '#f1c40f'))
+          : (arr[i].winLoss > 0.1 ? '#c0392b' : (arr[i].winLoss > 0.05 ? '#e67e22' : '#f1c40f')));
+      c.fillStyle = col;
+      c.fillRect(x + gap / 2, v > 0 ? top : (padT + ch - 2), Math.max(1.5, bw - gap), v > 0 ? Math.max(2, bh) : 2);
+      // 当前定位手：柱顶小标记 + 底部高亮条
+      if (isCur) {
+        c.fillStyle = '#2b6cff';
+        c.fillRect(x + gap / 2, padT + ch, Math.max(1.5, bw - gap), 3);
+        c.beginPath(); c.arc(x + bw / 2, Math.max(padT + 3, top - 5), 2.5, 0, 7); c.fill();
+      }
+    }
+    // X 轴手数刻度
+    c.fillStyle = '#888'; c.textAlign = 'center'; c.textBaseline = 'top';
+    var stepN = n > 60 ? 10 : (n > 24 ? 5 : 2);
+    for (var k = 0; k < n; k++) {
+      if ((k + 1) % stepN === 0 || k === 0 || k === n - 1) {
+        c.fillText(String(arr[k].moveNo), padL + (k + 0.5) * bw, padT + ch + 4);
+      }
+    }
+    // 点击柱子 → 跳到该手（只绑一次，避免逐手刷新累积监听器）
+    canvas.onclick = function (e) {
+      if (!n || typeof onPick !== 'function') return;
+      var rect = canvas.getBoundingClientRect();
+      var x = e.clientX - rect.left;
+      var idx = Math.floor((x - padL) / bw);
+      if (idx < 0 || idx >= n) return;
+      onPick(arr[idx].moveNo, arr[idx], valOf(arr[idx]));
+    };
+    canvas.onmousemove = function (e) {
+      if (!n) return;
+      var rect = canvas.getBoundingClientRect();
+      var idx = Math.floor((e.clientX - rect.left - padL) / bw);
+      if (idx < 0 || idx >= n) { canvas.title = ''; return; }
+      var d = arr[idx];
+      canvas.title = '第 ' + d.moveNo + ' 手' + (d.coord ? ' (' + d.coord + ')' : '') +
+        ' · ' + (mode === 'score' ? '目数损失 ' + (d.scoreLoss != null ? d.scoreLoss.toFixed(1) : '—')
+          : '胜率损失 ' + (d.winLoss != null ? (d.winLoss * 100).toFixed(1) + '%' : '—')) + ' · 点击跳到该手';
+    };
+  }
+
+  window.Viz = { candidates: candidates, curve: curve, heat: heat, lossChart: lossChart, clearHeat: clearHeat };
 })();

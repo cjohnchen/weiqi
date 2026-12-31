@@ -32,6 +32,9 @@
   var gameSetup = [];
   var badMoves = [];   // 复盘问题手 [{x,y,loss,moveNo,color}]
   var showTrueNext = false; // 是否显示「真正的下一手」金色三角（与 AI 候选对比）
+  var lossData = [];        // 超级鹰眼逐手损失 [{moveNo,winLoss,scoreLoss,coord,color}]
+  var lossMode = 'win';     // 柱状图模式：win=胜率损失 / score=目数损失
+  var liveSyncedOnce = false; // 弈客直播首次同步后才切到棋盘页，后续新手不打断当前页
   var canvas = document.getElementById('board');
   var ctx = canvas.getContext('2d');
 
@@ -362,6 +365,7 @@
       else Viz.candidates($('cand-list'), null, size);
     }
     refreshUI();
+    renderLossChart();   // 柱状图上的当前手标记跟随跳转
     scheduleAutoReview(); // 复盘浏览且开关开启时，自动分析当前局面（防抖）
   }
 
@@ -383,7 +387,7 @@
     size = sz || parseInt($('sel-size').value, 10) || 19;
     komi = km != null ? km : parseFloat($('inp-komi').value) || 7.5;
     engine = new GoBoard.Engine(size);
-    allMoves = []; viewIdx = -1; gameSetup = []; badMoves = [];
+    allMoves = []; viewIdx = -1; gameSetup = []; badMoves = []; lossData = [];
     if ($('chk-playwhite').checked) {
       // AI 执黑，先落一子
       aiMove(true);
@@ -427,7 +431,7 @@
     allMoves = (k.moves || []).map(function (m) { return { x: m.x, y: m.y, color: m.color, pass: m.x < 0 || m.y < 0 }; });
     gameSetup = (k.setup || []).slice();
     viewIdx = allMoves.length; // 浏览模式，先看终局，可往前拖
-    badMoves = [];
+    badMoves = []; lossData = [];
     showHints = []; lastAnalysis = null; clearVariation();
     $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
     $('badmove-wrap').style.display = 'none';
@@ -750,12 +754,15 @@
     var n = Math.min(seq.length, 60); // 限制手数避免过长与过度扣费
     setBusy(true, modeLabel + '进行中（每手 ' + perVisits + ' 次访问），共 ' + n + ' 手…');
     var wrs = [], lossList = [], chain = Promise.resolve(), prevBlack = 0.5, failed = 0, done = 0;
+    lossData = [];
+    var prevBlackLead = -komi; // 初始黑方视角目数领先 = -贴目
     // 边算边画：每分析完一手就把当前热力/曲线/列表刷出来，不用等整局跑完
     function paintLive(finished) {
       var vals = wrs.map(function (o) { return o.v; });
       renderChart(vals, seq.length);
       if (vals.length) { $('curve-wrap').style.display = ''; Viz.curve($('curve'), vals); }
       badMoves = lossList.slice().sort(function (a, b) { return b.loss - a.loss; });
+      renderLossChart();
       renderBadMoves();
       Viz.heat($('heat-layer'), engine, badMoves); // 独立层已同步尺寸，不遮棋子
       $('heat-legend').style.display = badMoves.length ? '' : 'none';
@@ -764,7 +771,7 @@
         ? modeLabel + '完成（每手 ' + perVisits + ' 次访问）：成功分析 ' + vals.length + ' 手' + (failed ? '，' + failed + ' 手无数据' : '') + '。'
         : modeLabel + '进行中 ' + done + '/' + n + ' 手（热力图与列表实时更新中）…';
       $('analysis-text').textContent = head + '\n' +
-        '棋盘红/橙圈与下方列表为问题手（越靠前越严重）。点棋盘上的问题手圈或列表项，跳到该手之前并自动分析更好下法。\n' +
+        '超级鹰眼：逐手损失柱状图点任一柱即可跳到该手（可切「胜率损失 / 目数损失」）；棋盘红/橙圈与下方排行同为问题手，点圈或列表项也可跳到该手。\n' +
         '共标记 ' + badMoves.length + ' 处待改进。';
     }
     for (var t = 1; t <= n; t++) {
@@ -786,10 +793,19 @@
             // 问题手：下棋方视角胜率相对上一手的下降（>0 为不利）
             var delta = black - prevBlack;
             var loss = mover.color === 1 ? -delta : delta; // 黑下降/白上升 = 下棋方变差
+            var coord = mover.x >= 0 ? (SGF.LETTERS[mover.x] + (size - mover.y)) : '';
             if (loss > 0.008 && mover.x >= 0) lossList.push({ x: mover.x, y: mover.y, loss: loss,
-              moveNo: turn, color: mover.color, coord: SGF.LETTERS[mover.x] + (size - mover.y) });
+              moveNo: turn, color: mover.color, coord: coord });
+            // 目数损失：scoreLead 为行棋方视角，先统一成黑方领先再算下棋方损失
+            var blackLead = c.scoreLead != null ? (color === 2 ? -c.scoreLead : c.scoreLead) : null;
+            var scoreLoss = (blackLead != null)
+              ? (mover.color === 1 ? prevBlackLead - blackLead : blackLead - prevBlackLead)
+              : null;
+            if (blackLead != null) prevBlackLead = blackLead;
+            lossData.push({ moveNo: turn, winLoss: Math.max(0, loss), scoreLoss: scoreLoss,
+              coord: coord, color: mover.color, x: mover.x, y: mover.y });
             prevBlack = black;
-            paintLive(false); // 立刻把新出现的圈画到棋盘上
+            paintLive(false); // 立刻把新出现的圈与柱子画出来
           });
         });
       })(t);
@@ -813,6 +829,54 @@
       bar.style.background = w >= 0.5 ? '#c0392b' : '#2b6cff';
       box.appendChild(bar);
     });
+  }
+
+  // 超级鹰眼损失柱状图：逐手一根柱，点柱跳到该手（与问题手列表跳转语义一致）
+  function renderLossChart() {
+    var box = $('badmove-wrap'), cv = $('loss-chart');
+    if (!box || !cv || box.style.display === 'none' || !lossData.length || !window.Viz) return;
+    Viz.lossChart(cv, lossData, lossMode, viewIdx, function (moveNo, item, val) {
+      gotoMove(moveNo);
+      var txt = lossMode === 'score'
+        ? (item.scoreLoss != null ? item.scoreLoss.toFixed(1) + ' 目' : '—')
+        : (item.winLoss != null ? (item.winLoss * 100).toFixed(1) + '%' : '—');
+      toast('已跳到第 ' + moveNo + ' 手' + (item.coord ? '（' + item.coord + '）' : '') + ' · 损失 ' + txt, 2200);
+    });
+  }
+  function setLossMode(m) {
+    lossMode = m;
+    var wb = $('btn-loss-win'), sb = $('btn-loss-score');
+    if (wb) wb.classList.toggle('on', m === 'win');
+    if (sb) sb.classList.toggle('on', m === 'score');
+    renderLossChart();
+  }
+
+  // 弈客直播：把实时 SGF 铺到棋盘（不入本地棋谱库，避免轮询污染列表）
+  function applyLiveGame(game, title) {
+    if (deepOn) stopDeep(false);
+    currentKifuId = null;
+    size = game.size || 19; komi = game.komi != null ? game.komi : 7.5;
+    $('sel-size').value = String(size); $('inp-komi').value = String(komi);
+    engine = new GoBoard.Engine(size);
+    engine.loadMoves(game.moves, game.setup);
+    allMoves = (game.moves || []).map(function (m) { return { x: m.x, y: m.y, color: m.color, pass: m.x < 0 || m.y < 0 }; });
+    gameSetup = (game.setup || []).slice();
+    viewIdx = allMoves.length;
+    badMoves = []; lossData = []; showHints = []; lastAnalysis = null; clearVariation();
+    $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
+    $('badmove-wrap').style.display = 'none'; $('curve-wrap').style.display = 'none';
+    $('heat-legend').style.display = 'none';
+    if (window.Viz) Viz.clearHeat($('heat-layer'));
+    refreshUI();
+    if (!liveSyncedOnce) { liveSyncedOnce = true; switchTab('play'); }
+    toast('弈客直播：' + title + '（已同步 ' + allMoves.length + ' 手）');
+    scheduleAutoReview();
+  }
+  function yikeStatus(msg) {
+    var box = $('yike-status');
+    if (!box) return;
+    box.style.display = msg ? '' : 'none';
+    box.textContent = msg || '';
   }
 
   // 问题手列表：按损失从大到小，点任一项跳到该手
@@ -929,10 +993,49 @@
     var n = Ku.seedExamples(); renderKifuList();
     toast(n ? ('已载入 ' + n + ' 个示例棋谱') : '示例棋谱已在列表中');
   });
+  bind('btn-loss-win', function () { setLossMode('win'); });
+  bind('btn-loss-score', function () {
+    var hasScore = lossData.some(function (d) { return d.scoreLoss != null; });
+    if (!hasScore) toast('当前引擎未返回目数（scoreLead），暂按胜率损失显示', 2600);
+    setLossMode('score');
+  });
+
+  // ---------- 弈客直播 ----------
+  bind('btn-yike', function () {
+    var input = $('yike-url').value.trim();
+    if (!input) { toast('请填写弈客直播链接或房间号'); return; }
+    var sec = parseInt($('yike-sec').value, 10) || 5;
+    liveSyncedOnce = false;
+    Yike.start(input, sec, function (r) {
+      var game = SGF.parse(r.sgf);
+      if (!game.moves || !game.moves.length) { yikeStatus('房间 ' + r.id + ' 尚无着法'); return; }
+      var names = [game.black, game.white].filter(Boolean).join(' vs ');
+      applyLiveGame(game, '房间 ' + r.id + (names ? ' · ' + names : ''));
+      yikeStatus('已同步房间 ' + r.id + ' · ' + game.moves.length + ' 手 · ' + new Date().toLocaleTimeString('zh-CN'));
+    }, function (msg, isErr) {
+      yikeStatus(msg);
+      if (isErr) toast(msg, 2500);
+    }).then(function (info) {
+      $('btn-yike').disabled = true;
+      $('btn-yike-stop').style.display = '';
+      toast('已开始同步弈客房间 ' + info.id);
+    }).catch(function (e) {
+      yikeStatus('启动失败：' + e.message);
+      toast('启动失败：' + e.message, 3500);
+    });
+  });
+  bind('btn-yike-stop', function () {
+    Yike.stop();
+    $('btn-yike').disabled = false;
+    $('btn-yike-stop').style.display = 'none';
+    yikeStatus('已停止弈客直播同步');
+    toast('已停止弈客直播同步');
+  });
+
   bind('btn-clearheat', function () {
     Viz.clearHeat($('heat-layer')); $('heat-legend').style.display = 'none';
     $('curve-wrap').style.display = 'none'; $('badmove-wrap').style.display = 'none';
-    badMoves = []; $('badmove-list').innerHTML = '';
+    badMoves = []; lossData = []; $('badmove-list').innerHTML = '';
   });
 
   // ---------- 野狐抓谱 ----------

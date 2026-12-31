@@ -97,7 +97,7 @@
             <button id="btn-pass" class="btn">停一手</button>
             <button id="btn-ai" class="btn accent">AI 应手</button>
             <button id="btn-hint" class="btn accent">提示</button>
-            <button id="btn-review" class="btn" title="逐手 30v 快速分析，出胜率曲线与问题手热力图">热力图 30v</button>
+            <button id="btn-review" class="btn" title="超级鹰眼：逐手 30v 分析，出胜率曲线、逐手损失柱状图（点柱跳该手）与问题手热力图">超级鹰眼 30v</button>
           </div>
           <div class="group">
             <label class="chk"><input id="chk-auto" type="checkbox"> 玩家落子后 AI 自动应手</label>
@@ -128,17 +128,23 @@
               <div class="curve-title">胜率曲线（黑方）</div>
               <canvas id="curve"></canvas>
             </div>
-            <div id="badmove-wrap" class="badmove-wrap" style="display:none">
+            <div id="badmove-wrap" class="badmove-wrap">
               <div class="curve-title eagle-title"><span>超级鹰眼 · 损失柱状图</span>
                 <span class="loss-tabs">
                   <button id="btn-loss-win" class="link loss-tab on" title="按胜率损失百分点显示">胜率损失</button>
                   <button id="btn-loss-score" class="link loss-tab" title="按目数损失显示">目数损失</button>
                 </span>
               </div>
-              <canvas id="loss-chart" class="loss-chart" title="每手一根柱，点柱跳到该手"></canvas>
-              <p class="tip" style="margin:4px 0 0">每手一根柱，点任一柱跳到该手；灰柱＝无明显损失，黄/橙/红＝轻/中/重，蓝点＝当前定位手。</p>
-              <div class="curve-title" style="margin-top:8px">问题手排行（点一项或棋盘上的圈，跳到该手研究）</div>
-              <div id="badmove-list" class="badmove-list"></div>
+              <div id="eagle-empty" class="eagle-empty">
+                <div class="tip">还没有逐手损失数据。<b>点下方「开始鹰眼分析（30v）」</b>跑一遍当前棋谱，这里就会出现逐手损失柱状图——<b>点任一柱即可跳到该手</b>。</div>
+                <button id="btn-eagle-run" class="btn accent" style="margin-top:8px">开始鹰眼分析（30v 逐手）</button>
+              </div>
+              <div id="eagle-body" style="display:none">
+                <canvas id="loss-chart" class="loss-chart" title="每手一根柱，点柱跳到该手"></canvas>
+                <p class="tip" style="margin:4px 0 0">每手一根柱，点任一柱跳到该手；灰柱＝无明显损失，黄/橙/红＝轻/中/重，蓝点＝当前定位手。</p>
+                <div class="curve-title" style="margin-top:8px">问题手排行（点一项或棋盘上的圈，跳到该手研究）</div>
+                <div id="badmove-list" class="badmove-list"></div>
+              </div>
             </div>
           </div>
           <div class="group btn-grid">
@@ -146,6 +152,19 @@
             <button id="btn-import" class="btn">导入 SGF</button>
             <button id="btn-export" class="btn">导出 SGF</button>
             <button id="btn-import-text" class="btn">粘贴 SGF</button>
+          </div>
+          <div class="group" id="yike-group">
+            <div class="setting-title">弈客直播（实时同步棋盘）</div>
+            <div class="row">
+              <input id="yike-url" placeholder="粘贴弈客直播链接，或输入房间号（如 186592）" style="flex:1">
+              <button id="btn-yike" class="btn accent">开始同步</button>
+            </div>
+            <div class="row" style="margin-top:6px;align-items:center">
+              <label class="chk" style="flex:1">刷新 <input id="yike-sec" type="number" value="5" min="2" max="60" style="width:52px"> 秒</label>
+              <button id="btn-yike-stop" class="link" style="display:none">停止同步</button>
+            </div>
+            <div id="yike-status" class="fox-result" style="display:none"></div>
+            <p class="tip">怎么用：把弈客直播房间的链接（如 <code>https://home.yikeweiqi.com/#/live/new-room/186592/0/0</code>）整段粘贴到上面输入框，或直接输入房间号（如 <span id="yike-demo" class="link" style="display:inline">186592</span>，点它自动填入并开始）。支持 #/live/... 直播与 #/unite/... 对局链接；自动轮询 SGF，有新手才刷新棋盘。数据归弈客与棋手所有。</p>
           </div>
           <div class="group">
             <div class="setting-title">野狐抓谱（按昵称）</div>
@@ -155,19 +174,6 @@
             </div>
             <div id="fox-result" class="fox-result"></div>
             <p class="tip">仅取公开对局（隐藏棋谱的账号取不到）。默认最近 20 局，点某局导入棋谱库。数据归野狐与棋手所有。</p>
-          </div>
-          <div class="group">
-            <div class="setting-title">弈客直播（实时同步棋盘）</div>
-            <div class="row">
-              <input id="yike-url" placeholder="弈客直播链接或房间号，如 186592" style="flex:1">
-              <button id="btn-yike" class="btn accent">开始同步</button>
-            </div>
-            <div class="row" style="margin-top:6px;align-items:center">
-              <label class="chk" style="flex:1">刷新 <input id="yike-sec" type="number" value="5" min="2" max="60" style="width:52px"> 秒</label>
-              <button id="btn-yike-stop" class="link" style="display:none">停止同步</button>
-            </div>
-            <div id="yike-status" class="fox-result" style="display:none"></div>
-            <p class="tip">支持 home.yikeweiqi.com 直播房间（#/live/...）与对局（#/unite/...）链接或纯房间号；自动轮询 SGF，有新手才更新棋盘。数据归弈客与棋手所有。</p>
           </div>
           <div class="group">
             <div class="setting-title">棋盘同步（斜拍校正）</div>
@@ -189,7 +195,7 @@
         <div class="tab-page" id="tab-settings">
           <div class="group">
             <div class="setting-title">关于</div>
-            <p class="tip">围棋助手 v1.11 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
+            <p class="tip">围棋助手 v1.12 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
           </div>
           <div class="group">
             <div class="setting-title">算力来源</div>

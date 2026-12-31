@@ -434,7 +434,7 @@
     badMoves = []; lossData = [];
     showHints = []; lastAnalysis = null; clearVariation();
     $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
-    $('badmove-wrap').style.display = 'none';
+    renderLossChart(); // 无数据时显示超级鹰眼空态与「开始鹰眼分析」按钮
     $('curve-wrap').style.display = 'none'; $('heat-legend').style.display = 'none';
     if (window.Viz) Viz.clearHeat($('heat-layer'));
     refreshUI();
@@ -766,7 +766,6 @@
       renderBadMoves();
       Viz.heat($('heat-layer'), engine, badMoves); // 独立层已同步尺寸，不遮棋子
       $('heat-legend').style.display = badMoves.length ? '' : 'none';
-      $('badmove-wrap').style.display = badMoves.length ? '' : 'none';
       var head = finished
         ? modeLabel + '完成（每手 ' + perVisits + ' 次访问）：成功分析 ' + vals.length + ' 手' + (failed ? '，' + failed + ' 手无数据' : '') + '。'
         : modeLabel + '进行中 ' + done + '/' + n + ' 手（热力图与列表实时更新中）…';
@@ -833,8 +832,12 @@
 
   // 超级鹰眼损失柱状图：逐手一根柱，点柱跳到该手（与问题手列表跳转语义一致）
   function renderLossChart() {
-    var box = $('badmove-wrap'), cv = $('loss-chart');
-    if (!box || !cv || box.style.display === 'none' || !lossData.length || !window.Viz) return;
+    var box = $('badmove-wrap'), cv = $('loss-chart'), empty = $('eagle-empty'), body = $('eagle-body');
+    if (!box || !cv || !window.Viz) return;
+    var has = lossData.length > 0;
+    if (empty) empty.style.display = has ? 'none' : '';
+    if (body) body.style.display = has ? '' : 'none';
+    if (!has) return;
     Viz.lossChart(cv, lossData, lossMode, viewIdx, function (moveNo, item, val) {
       gotoMove(moveNo);
       var txt = lossMode === 'score'
@@ -864,7 +867,7 @@
     viewIdx = allMoves.length;
     badMoves = []; lossData = []; showHints = []; lastAnalysis = null; clearVariation();
     $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
-    $('badmove-wrap').style.display = 'none'; $('curve-wrap').style.display = 'none';
+    renderLossChart(); $('curve-wrap').style.display = 'none';
     $('heat-legend').style.display = 'none';
     if (window.Viz) Viz.clearHeat($('heat-layer'));
     refreshUI();
@@ -1001,9 +1004,7 @@
   });
 
   // ---------- 弈客直播 ----------
-  bind('btn-yike', function () {
-    var input = $('yike-url').value.trim();
-    if (!input) { toast('请填写弈客直播链接或房间号'); return; }
+  function startYike(input) {
     var sec = parseInt($('yike-sec').value, 10) || 5;
     liveSyncedOnce = false;
     Yike.start(input, sec, function (r) {
@@ -1021,8 +1022,21 @@
       toast('已开始同步弈客房间 ' + info.id);
     }).catch(function (e) {
       yikeStatus('启动失败：' + e.message);
-      toast('启动失败：' + e.message, 3500);
+      toast('启动失败：' + e.message, 4500);
     });
+  }
+  bind('btn-yike', function () {
+    var input = $('yike-url').value.trim();
+    if (!input) {
+      toast('请先在输入框粘贴弈客直播链接，或输入房间号（如 186592）', 3800);
+      $('yike-url').focus();
+      return;
+    }
+    startYike(input);
+  });
+  bind('yike-demo', function () {
+    $('yike-url').value = '186592';
+    startYike('186592');
   });
   bind('btn-yike-stop', function () {
     Yike.stop();
@@ -1034,9 +1048,11 @@
 
   bind('btn-clearheat', function () {
     Viz.clearHeat($('heat-layer')); $('heat-legend').style.display = 'none';
-    $('curve-wrap').style.display = 'none'; $('badmove-wrap').style.display = 'none';
+    $('curve-wrap').style.display = 'none';
     badMoves = []; lossData = []; $('badmove-list').innerHTML = '';
+    renderLossChart();
   });
+  bind('btn-eagle-run', function () { review(false); });
 
   // ---------- 野狐抓谱 ----------
   bind('btn-fox', function () {

@@ -38,31 +38,42 @@
   function parseRoom(input) {
     var s = String(input || '').trim();
     if (!s) return null;
-    if (/^\d{3,12}$/.test(s)) return { id: s, flag: true, api: API + s + '&flag=1' };
-    if (/api\.yikeweiqi\.com\/golive\/dtl/i.test(s)) {
-      var dm = s.match(/[?&]id=(\d{3,12})/);
-      if (dm) return { id: dm[1], flag: /[?&]flag=1/.test(s), api: s };
+    // 从混杂文本（如「【弈客直播】链接…」）中提取第一个 URL
+    var urlM = s.match(/https?:\/\/[^\s"'<>，。]+/i);
+    var src = urlM ? urlM[0] : s;
+    // 纯房间号
+    if (/^\d{3,12}$/.test(src)) return { id: src, flag: true, api: API + src + '&flag=1' };
+    // 直接接口地址
+    if (/api\.yikeweiqi\.com\/golive\/dtl/i.test(src)) {
+      var dm = src.match(/[?&]id=(\d{3,12})/);
+      if (dm) return { id: dm[1], flag: /[?&]flag=1/.test(src), api: src };
     }
-    var hashIdx = s.indexOf('#');
-    var path = hashIdx >= 0 ? s.slice(hashIdx + 1) : s;
-    var hostM = s.match(/https?:\/\/([^/]+)/i);
+    var hashIdx = src.indexOf('#');
+    var path = hashIdx >= 0 ? src.slice(hashIdx + 1) : src;
+    var hostM = src.match(/https?:\/\/([^/]+)/i);
     var host = hostM ? hostM[1].toLowerCase() : 'home.yikeweiqi.com';
-    var apiHost = host.indexOf('api.') === 0 ? host : 'api.' + (host.replace(/^home\./, '') || 'yikeweiqi.com');
+    var base = host.replace(/^(home|www|m)\./i, '').replace(/^api\./i, '') || 'yikeweiqi.com';
+    var apiHost = 'api.' + base;
     var m = path.match(/\/live\/(?:new-room|room|board)\/(\d{3,12})/i);
     if (m) return { id: m[1], flag: true, api: 'https://' + apiHost + '/golive/dtl?id=' + m[1] + '&flag=1' };
     m = path.match(/\/unite\/(\d{3,12})/i);
     if (m) return { id: m[1], flag: false, api: 'https://' + apiHost + '/golive/dtl?id=' + m[1] };
     m = path.match(/(?:room|id)=(\d{3,12})/i);
     if (m) return { id: m[1], flag: true, api: 'https://' + apiHost + '/golive/dtl?id=' + m[1] + '&flag=1' };
+    // 兜底：文本中任意 4~12 位数字（如「房间 186592」）
+    var fb = s.match(/(?:^|\D)(\d{4,12})(?:\D|$)/);
+    if (fb) return { id: fb[1], flag: true, api: API + fb[1] + '&flag=1' };
     return null;
   }
 
   function extractSgf(txt) {
     var t = String(txt || '').trim();
+    if (!t) throw new Error('接口无返回（网络异常或接口暂不可用）');
     if (t.charAt(0) === '(') return t;
     var d;
     try { d = JSON.parse(t); }
     catch (e) { throw new Error('接口返回非 JSON/SGF：' + t.slice(0, 60)); }
+    if (d && d.__error) throw new Error('网络请求失败：' + d.__error);
     if (d && d.Status && d.Status !== 1200) throw new Error('弈客接口状态 ' + d.Status);
     var r = d && d.Result;
     if (!r) throw new Error('返回中无 Result（房间可能未开赛或已结束）');

@@ -35,6 +35,8 @@
   var playerNames = { black: '', white: '' }; // 当前棋谱的黑白棋手名（有则显示在棋盘上方黑白处）
   var lossData = [];        // 超级鹰眼逐手损失 [{moveNo,winLoss,scoreLoss,coord,color}]
   var heatHidden = false;   // 用户点了棋盘下方「清除」：只隐藏棋盘上的问题手标记，鹰眼数据/柱状图继续保留
+  var pendingTap = null;    // 对弈双击落子：第一次点击的交叉点（棋盘上画虚线圈预览）
+  var pendingTapTimer = null;
   var lossMode = 'win';     // 柱状图模式：win=胜率损失 / score=目数损失
   var liveSyncedOnce = false; // 弈客直播首次同步后才切到棋盘页，后续新手不打断当前页
   var canvas = document.getElementById('board');
@@ -242,6 +244,17 @@
         ctx.fillText(String(pi + 1), vx, vy + 0.5);
       });
     }
+    // 对弈双击落子：第一次点击的落点预览（虚线圈），再点同一处即落子
+    if (pendingTap && viewIdx < 0) {
+      var qx = pad + pendingTap.x * step, qy = pad + pendingTap.y * step;
+      ctx.save();
+      ctx.beginPath(); ctx.arc(qx, qy, R * 0.95, 0, 7);
+      ctx.fillStyle = 'rgba(43,108,255,.16)'; ctx.fill();
+      ctx.setLineDash([Math.max(2, R * 0.28), Math.max(2, R * 0.2)]);
+      ctx.lineWidth = Math.max(1.6, W / 300);
+      ctx.strokeStyle = '#2b6cff'; ctx.stroke();
+      ctx.restore();
+    }
     // 真正的下一手：金色三角，尖端指向棋谱里实际要下的交叉点，与 AI 候选（中文序号圈）现场对比。
     // 仅在复盘中间手（0 <= viewIdx < total）显示；实时模式与终局没有「下一手」，不画。
     if (showTrueNext && viewIdx >= 0 && viewIdx < allMoves.length) {
@@ -306,61 +319,110 @@
     var pad = 0.055;
     var x = Math.round((px - pad) / (1 - 2 * pad) * (size - 1));
     var y = Math.round((py - pad) / (1 - 2 * pad) * (size - 1));
-    return { x: x, y: y };
+    return { x: x, y: y, px: px, py: py };
   }
 
   function onBoardTap(e) {
     var p = eventPos(e);
-    if (p.x < 0 || p.y < 0 || p.x >= size || p.y >= size) return;
-    // 复盘浏览时，点候选点＝选中看后续变化：纯查看动作，后台分析进行中也允许
+    var inBoard = !(p.x < 0 || p.y < 0 || p.x >= size || p.y >= size);
+    // 复盘浏览时：点候选点看变化；点左下角=后退一手、右下角=前进一手；其它位置不落子
     if (viewIdx >= 0) {
-      var tapN = Math.min(showHints.length, 5);
-      for (var ci = 0; ci < tapN; ci++) {
-        var ch = showHints[ci];
-        if (ch && ch.x >= 0 && ch.x === p.x && ch.y === p.y) {
-          selectCandidate(ch, ci);
-          toast('第 ' + (ci + 1) + ' 选点：' + (LETTERS[ch.x] + (size - ch.y)) + '，已显示后续变化', 1600);
-          return;
+      if (inBoard) {
+        var tapN = Math.min(showHints.length, 5);
+        for (var ci = 0; ci < tapN; ci++) {
+          var ch = showHints[ci];
+          if (ch && ch.x >= 0 && ch.x === p.x && ch.y === p.y) {
+            selectCandidate(ch, ci);
+            toast('第 ' + (ci + 1) + ' 选点：' + (LETTERS[ch.x] + (size - ch.y)) + '，已显示后续变化', 1600);
+            return;
+          }
         }
       }
+      // 问题手热力点可直接点击：跳到该手之前，看看当时更好的下法
+      // 热力层 pointer-events:none，点击穿透到棋盘，因此在这里按坐标命中
+      // 仅在热力图可见时命中，避免影响正常对弈落子；智子研究中也能点（会跳到该手前继续研究）
+      var heatVisible = $('heat-legend') && $('heat-legend').style.display !== 'none';
+      if (inBoard && badMoves.length && heatVisible && (deepOn || !busy)) {
+        for (var bi = 0; bi < badMoves.length; bi++) {
+          var bm = badMoves[bi];
+          if (bm.x === p.x && bm.y === p.y) {
+            var target = Math.max(0, bm.moveNo - 1);
+            gotoMove(target);
+            if (!$('chk-autoreview') || !$('chk-autoreview').checked) {
+              clearTimeout(reviewTimer); analyzeHere();
+            }
+            toast('第 ' + bm.moveNo + ' 手失误，已回到该手前，正在分析正确着法', 2400);
+            return;
+          }
+        }
+      }
+      // 棋盘左下角 = 后退一手；右下角 = 前进一手（用棋盘内相对坐标判断，底部 1/3 区域左右分半）
+      if (p.py >= 0.68) {
+        if (p.px <= 0.5) {
+          var tp = Math.max(0, viewIdx - 1);
+          if (tp === viewIdx) { toast('已经是第一手了', 900); return; }
+          gotoMove(tp);
+          toast('◀ 后退一手（第 ' + tp + ' 手）', 900);
+          return;
+        }
+        var tn = Math.min(allMoves.length, viewIdx + 1);
+        if (tn === viewIdx) { toast('已经是最后一手了', 900); return; }
+        gotoMove(tn);
+        toast('前进一手（第 ' + tn + ' 手）▶', 900);
+        return;
+      }
+      return;
     }
-    // 问题手热力点可直接点击：跳到该手之前，看看当时更好的下法
-    // 热力层 pointer-events:none，点击穿透到棋盘，因此在这里按坐标命中
-    // 仅在热力图可见时命中，避免影响正常对弈落子；智子研究中也能点（会跳到该手前继续研究）
-    var heatVisible = $('heat-legend') && $('heat-legend').style.display !== 'none';
-    if (badMoves.length && heatVisible && (deepOn || !busy)) {
-      for (var bi = 0; bi < badMoves.length; bi++) {
-        var bm = badMoves[bi];
-        if (bm.x === p.x && bm.y === p.y) {
-          var target = Math.max(0, bm.moveNo - 1);
-          gotoMove(target);
+    if (!inBoard) return;
+    // 问题手热力点可直接点击（实时局面下同样生效）
+    var heatVisible2 = $('heat-legend') && $('heat-legend').style.display !== 'none';
+    if (badMoves.length && heatVisible2 && (deepOn || !busy)) {
+      for (var bj = 0; bj < badMoves.length; bj++) {
+        var bm2 = badMoves[bj];
+        if (bm2.x === p.x && bm2.y === p.y) {
+          gotoMove(Math.max(0, bm2.moveNo - 1));
           if (!$('chk-autoreview') || !$('chk-autoreview').checked) {
             clearTimeout(reviewTimer); analyzeHere();
           }
-          toast('第 ' + bm.moveNo + ' 手失误，已回到该手前，正在分析正确着法', 2400);
+          toast('第 ' + bm2.moveNo + ' 手失误，已回到该手前，正在分析正确着法', 2400);
           return;
         }
       }
     }
     if (busy) { toast(deepOn ? '智子研究中，点「停止智子」结束' : 'AI 正在思考…'); return; }
-    var color = engine.currentColor;
-    if ($('chk-playwhite').checked) color = engine.moves.length % 2 === 0 ? 2 : 1;
-    if (viewIdx >= 0) gotoMove(-1); // 从浏览模式落子，先回到实时最新局面
-    var res = engine.play(p.x, p.y, color);
-    if (!res.ok) { toast(res.error); return; }
-    showHints = [];
-    refreshUI();
-    saveCurrent();
-    if ($('chk-auto').checked && !engine.moves[engine.moves.length - 1].pass && engine.currentColor === humanColor()) {
-      // 轮到 AI（当前行棋方不是人类）
-      aiMove();
+    // 对弈：同一交叉点连按两下才落子（先点一下出虚线圈预览，再点同一处落子）
+    var now = Date.now();
+    if (pendingTap && pendingTap.x === p.x && pendingTap.y === p.y && now - pendingTap.t <= 600) {
+      clearTimeout(pendingTapTimer); pendingTap = null;
+      var color = engine.currentColor;
+      if ($('chk-playwhite').checked) color = engine.moves.length % 2 === 0 ? 2 : 1;
+      var res = engine.play(p.x, p.y, color);
+      if (!res.ok) { toast(res.error); draw(); return; }
+      showHints = [];
+      refreshUI();
+      saveCurrent();
+      if ($('chk-auto').checked && !engine.moves[engine.moves.length - 1].pass && engine.currentColor === humanColor()) {
+        // 轮到 AI（当前行棋方不是人类）
+        aiMove();
+      }
+      return;
     }
+    pendingTap = { x: p.x, y: p.y, t: now };
+    draw();
+    toast('再按一下同一位置落子（' + LETTERS[p.x] + (size - p.y) + '）', 1100);
+    clearTimeout(pendingTapTimer);
+    pendingTapTimer = setTimeout(function () {
+      if (pendingTap && pendingTap.x === p.x && pendingTap.y === p.y && Date.now() - pendingTap.t >= 600) {
+        pendingTap = null; draw();
+      }
+    }, 1500);
   }
   function humanColor() { return $('chk-playwhite').checked ? 2 : 1; }
   canvas.addEventListener('click', onBoardTap);
 
   // ---------- UI ----------
   function refreshUI() {
+    pendingTap = null;
     var vb = viewBoard();
     draw();
     var turn = vb.currentColor;

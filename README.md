@@ -1,6 +1,6 @@
 # 围棋助手（Weiqi Assistant）
 
-版本 **v1.29**（`versionName=1.29` / `versionCode=30`）
+版本 **v1.30**（`versionName=1.30` / `versionCode=31`）
 
 一个独立的安卓围棋 APP：界面与功能从零编写，**不含好学堂任何品牌、账号、会员或广告代码**。AI 只接[智子云](https://www.zhiziyun.com/)（或自建 KataGo analysis WebSocket 算力）。
 

@@ -775,7 +775,7 @@
         ? modeLabel + '完成（每手 ' + perVisits + ' 次访问）：成功分析 ' + vals.length + ' 手' + (failed ? '，' + failed + ' 手无数据' : '') + '。'
         : modeLabel + '进行中 ' + done + '/' + n + ' 手（热力图与列表实时更新中）…';
       $('analysis-text').textContent = head + '\n' +
-        '超级鹰眼：柱状图只显示失误手，点任一柱即可跳到该手（可切「胜率损失 / 目数损失」）；棋盘红/橙圈与下方排行同为问题手，点圈或列表项也可跳到该手。\n' +
+        '超级鹰眼：失误手＝胜率掉 ≥10 点 或 目数掉 ≥3 目；点任一柱回到该手之前，用 AI 分析正确着法对比研究（可切「胜率损失 / 目数损失」）；棋盘圈与下方排行同理。\n' +
         '共标记 ' + badMoves.length + ' 处待改进。';
     }
     for (var t = 1; t <= n; t++) {
@@ -798,15 +798,19 @@
             var delta = black - prevBlack;
             var loss = mover.color === 1 ? -delta : delta; // 黑下降/白上升 = 下棋方变差
             var coord = mover.x >= 0 ? (SGF.LETTERS[mover.x] + (size - mover.y)) : '';
-            if (loss > 0.008 && mover.x >= 0) lossList.push({ x: mover.x, y: mover.y, loss: loss,
-              moveNo: turn, color: mover.color, coord: coord });
             // 目数损失：scoreLead 为行棋方视角，先统一成黑方领先再算下棋方损失
             var blackLead = c.scoreLead != null ? (color === 2 ? -c.scoreLead : c.scoreLead) : null;
             var scoreLoss = (blackLead != null)
               ? (mover.color === 1 ? prevBlackLead - blackLead : blackLead - prevBlackLead)
               : null;
             if (blackLead != null) prevBlackLead = blackLead;
-            lossData.push({ moveNo: turn, winLoss: Math.max(0, loss), scoreLoss: scoreLoss,
+            var wl = Math.max(0, loss);
+            // 失误手（用户标准）：胜率损失 ≥10 个百分点，或 目数损失 ≥3 目（任一满足）
+            var isBlunder = (wl >= 0.10) || (scoreLoss != null && scoreLoss >= 3);
+            var sev = Math.max(wl / 0.10, scoreLoss != null ? scoreLoss / 3 : 0);
+            if (isBlunder && mover.x >= 0) lossList.push({ x: mover.x, y: mover.y, loss: wl, scoreLoss: scoreLoss,
+              sev: sev, moveNo: turn, color: mover.color, coord: coord });
+            lossData.push({ moveNo: turn, winLoss: wl, scoreLoss: scoreLoss, sev: sev,
               coord: coord, color: mover.color, x: mover.x, y: mover.y });
             prevBlack = black;
             paintLive(false); // 立刻把新出现的圈与柱子画出来
@@ -843,12 +847,16 @@
     if (empty) empty.style.display = has ? 'none' : '';
     if (body) body.style.display = has ? '' : 'none';
     if (!has) return;
-    Viz.lossChart(cv, lossData, lossMode, viewIdx, function (moveNo, item, val) {
-      gotoMove(moveNo);
+    // 当前定位手：viewIdx 是“已显示的手数”，下一手（viewIdx+1）才是正要研究的目标
+    Viz.lossChart(cv, lossData, lossMode, viewIdx >= 0 ? viewIdx + 1 : 0, function (moveNo, item, val) {
+      gotoMove(Math.max(0, moveNo - 1)); // 回到失误手之前，让 AI 给出正确着法
+      if (!$('chk-autoreview') || !$('chk-autoreview').checked) {
+        clearTimeout(reviewTimer); analyzeHere();
+      }
       var txt = lossMode === 'score'
         ? (item.scoreLoss != null ? item.scoreLoss.toFixed(1) + ' 目' : '—')
-        : (item.winLoss != null ? (item.winLoss * 100).toFixed(1) + '%' : '—');
-      toast('已跳到第 ' + moveNo + ' 手' + (item.coord ? '（' + item.coord + '）' : '') + ' · 损失 ' + txt, 2200);
+        : (item.winLoss != null ? (item.winLoss * 100).toFixed(1) + ' 点' : '—');
+      toast('已回到第 ' + moveNo + ' 手之前（该手' + (item.coord ? ' ' + item.coord + ' ' : '') + '损失 ' + txt + '），AI 正分析正确着法', 2800);
     });
   }
   function setLossMode(m) {
@@ -894,15 +902,23 @@
     box.innerHTML = '';
     badMoves.slice(0, 20).forEach(function (b) {
       var row = document.createElement('div'); row.className = 'badmove-item';
-      var sev = b.loss > 0.1 ? '重' : (b.loss > 0.05 ? '中' : '轻');
-      var cls = b.loss > 0.1 ? 'sev3' : (b.loss > 0.05 ? 'sev2' : 'sev1');
+      var bs = b.sev != null ? b.sev : Math.max((b.loss || 0) / 0.10, (b.scoreLoss || 0) / 3);
+      var sev = bs >= 2.5 ? '重' : (bs >= 1.5 ? '中' : '轻');
+      var cls = bs >= 2.5 ? 'sev3' : (bs >= 1.5 ? 'sev2' : 'sev1');
+      var extra = '';
+      if (b.scoreLoss != null && b.scoreLoss >= 3) extra = ' <small>/' + b.scoreLoss.toFixed(1) + '目</small>';
       row.innerHTML = '<span class="bm-no">第' + b.moveNo + '手</span>' +
         '<span class="bm-coord">' + b.coord + '</span>' +
         '<span class="bm-color">' + (b.color === 1 ? '黑' : '白') + '</span>' +
         '<span class="bm-sev ' + cls + '">' + sev + '</span>' +
-        '<span class="bm-loss">-' + (b.loss * 100).toFixed(1) + '%</span>';
-      row.title = '点击跳到第 ' + b.moveNo + ' 手';
-      row.onclick = function () { gotoMove(b.moveNo); };
+        '<span class="bm-loss">-' + (b.loss * 100).toFixed(1) + '%' + extra + '</span>';
+      row.title = '点击回到第 ' + b.moveNo + ' 手之前，看 AI 正确着法';
+      row.onclick = function () {
+        gotoMove(Math.max(0, b.moveNo - 1));
+        if (!$('chk-autoreview') || !$('chk-autoreview').checked) {
+          clearTimeout(reviewTimer); analyzeHere();
+        }
+      };
       box.appendChild(row);
     });
   }

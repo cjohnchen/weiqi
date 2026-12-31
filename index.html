@@ -97,7 +97,7 @@
             <button id="btn-pass" class="btn">停一手</button>
             <button id="btn-ai" class="btn accent">AI 应手</button>
             <button id="btn-hint" class="btn accent">提示</button>
-            <button id="btn-review" class="btn" title="超级鹰眼：整局逐手 100v 分析，出胜率曲线、失误柱状图（只显示失误手，点柱跳该手）与问题手热力图">超级鹰眼 100v</button>
+            <button id="btn-review" class="btn" title="超级鹰眼：整局逐手 100v 分析，出胜率曲线、失误柱状图（胜率掉≥10点或目数掉≥3目；点柱回到该手前看正确着法）与问题手热力图">超级鹰眼 100v</button>
           </div>
           <div class="group">
             <label class="chk"><input id="chk-auto" type="checkbox"> 玩家落子后 AI 自动应手</label>
@@ -141,8 +141,8 @@
               </div>
               <div id="eagle-body" style="display:none">
                 <canvas id="loss-chart" class="loss-chart" title="只显示失误手，点柱跳到该手"></canvas>
-                <p class="tip" style="margin:4px 0 0">只画失误手：点任一柱跳到该手；黄/橙/红＝轻/中/重，蓝点＝当前定位手，柱下数字＝手数。</p>
-                <div class="curve-title" style="margin-top:8px">问题手排行（点一项或棋盘上的圈，跳到该手研究）</div>
+                <p class="tip" style="margin:4px 0 0">只画失误手（胜率掉 ≥10 点 或 目数掉 ≥3 目）：<b>点任一柱回到该手之前</b>，让 AI 给出正确着法对比研究；黄/橙/红＝轻/中/重，蓝点＝当前定位手，柱下数字＝手数。</p>
+                <div class="curve-title" style="margin-top:8px">失误手排行（点一项或棋盘圈回到该手之前，看正确着法）</div>
                 <div id="badmove-list" class="badmove-list"></div>
               </div>
             </div>
@@ -201,7 +201,7 @@
         <div class="tab-page" id="tab-settings">
           <div class="group">
             <div class="setting-title">关于</div>
-            <p class="tip">围棋助手 v1.21 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
+            <p class="tip">围棋助手 v1.22 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
           </div>
           <div class="group">
             <div class="setting-title">算力来源</div>

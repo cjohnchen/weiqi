@@ -10,6 +10,11 @@
 (function () {
   'use strict';
   var LETTERS = 'ABCDEFGHJKLMNOPQRSTUVWXYZ';
+  // 失误手定义（用户标准）：胜率损失 ≥ 10 个百分点，或 目数损失 ≥ 3 目（任一满足）
+  var BLUNDER_WIN = 0.10, BLUNDER_SCORE = 3;
+  function isBlunder(d) {
+    return (d.winLoss != null && d.winLoss >= BLUNDER_WIN) || (d.scoreLoss != null && d.scoreLoss >= BLUNDER_SCORE);
+  }
 
   function candidates(el, res, size, onPick, selectedIdx) {
     if (!el) return;
@@ -84,11 +89,13 @@
     var c = canvas.getContext('2d'); c.clearRect(0, 0, W, W);
     var pad = W * 0.055, step = (W - pad * 2) / (n - 1), R = Math.max(4, step * 0.46);
     (losses || []).forEach(function (p) {
-      if (p.x < 0 || p.loss == null || p.loss <= 0.01) return;
-      var l = Math.min(0.2, p.loss); // loss 上限 20%（黑方胜率）
+      if (!p || p.x < 0) return;
+      // 只画失误手（sev≥1：胜率损失≥10点 或 目数损失≥3目）
+      var sev = p.sev != null ? p.sev : Math.max((p.loss || 0) / BLUNDER_WIN, (p.scoreLoss || 0) / BLUNDER_SCORE);
+      if (sev < 0.999) return;
       var cx = pad + p.x * step, cy = pad + p.y * step;
-      var alpha = Math.min(0.75, 0.18 + l * 3);
-      var col = l > 0.1 ? '192,57,43' : (l > 0.05 ? '230,126,34' : '241,196,15');
+      var alpha = Math.min(0.78, 0.30 + Math.min(1, sev - 1) * 0.30);
+      var col = sev >= 2.5 ? '192,57,43' : (sev >= 1.5 ? '230,126,34' : '241,196,15');
       c.fillStyle = 'rgba(' + col + ',' + alpha.toFixed(2) + ')';
       c.beginPath(); c.arc(cx, cy, R * 1.05, 0, 7); c.fill();
       c.strokeStyle = 'rgba(' + col + ',.9)'; c.lineWidth = Math.max(1, W / 400);
@@ -107,11 +114,8 @@
     var c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, w, h);
     var all = (data || []).slice().sort(function (a, b) { return a.moveNo - b.moveNo; });
-    // 只保留失误手：与「问题手」判定阈值一致（胜率损失 > 0.8%），目数模式阈值 0.5 目
-    var arr = all.filter(function (d) {
-      if (mode === 'score') return d.scoreLoss != null && d.scoreLoss > 0.5;
-      return d.winLoss != null && d.winLoss > 0.008;
-    });
+    // 只保留失误手：胜率损失 ≥10 个百分点，或 目数损失 ≥3 目（任一满足）
+    var arr = all.filter(isBlunder);
     var n = arr.length;
     var padL = 24, padR = 6, padT = 12, padB = 18;
     var cw = Math.max(20, w - padL - padR), ch = Math.max(20, h - padT - padB);
@@ -139,25 +143,23 @@
       c.beginPath(); c.moveTo(padL, y); c.lineTo(w - padR, y); c.stroke();
       c.fillStyle = '#888'; c.fillText(v.toFixed(mode === 'score' ? 1 : 0), padL - 3, y);
     });
-    if (mode !== 'score') {
-      c.save(); c.setLineDash([3, 3]);
-      [5, 10].forEach(function (th) {
-        if (th >= maxV) return;
-        var y = yOf(th);
-        c.strokeStyle = th >= 10 ? 'rgba(192,57,43,.45)' : 'rgba(230,126,34,.40)';
-        c.beginPath(); c.moveTo(padL, y); c.lineTo(w - padR, y); c.stroke();
-      });
-      c.restore();
+    // 失误门槛参考线（胜率 10 点 / 目数 3 目）
+    c.save(); c.setLineDash([3, 3]);
+    var thV = mode === 'score' ? BLUNDER_SCORE : BLUNDER_WIN * 100;
+    if (thV < maxV) {
+      var ty = yOf(thV);
+      c.strokeStyle = 'rgba(192,57,43,.45)';
+      c.beginPath(); c.moveTo(padL, ty); c.lineTo(w - padR, ty); c.stroke();
     }
+    c.restore();
     // 逐手柱
     for (var i = 0; i < n; i++) {
       var v = vals[i], x = padL + i * bw, gap = Math.min(2, bw * 0.18);
       var top = yOf(v), bh = padT + ch - top;
       var isCur = currentMoveNo > 0 && arr[i].moveNo === currentMoveNo;
-      var col = v <= 0 ? 'rgba(140,140,140,.26)'
-        : (mode === 'score'
-          ? (v >= 3 ? '#c0392b' : (v >= 1 ? '#e67e22' : '#f1c40f'))
-          : (arr[i].winLoss > 0.1 ? '#c0392b' : (arr[i].winLoss > 0.05 ? '#e67e22' : '#f1c40f')));
+      var sevB = arr[i].sev != null ? arr[i].sev
+        : Math.max((arr[i].winLoss || 0) / BLUNDER_WIN, (arr[i].scoreLoss || 0) / BLUNDER_SCORE);
+      var col = sevB >= 2.5 ? '#c0392b' : (sevB >= 1.5 ? '#e67e22' : '#f1c40f');
       c.fillStyle = col;
       c.fillRect(x + gap / 2, v > 0 ? top : (padT + ch - 2), Math.max(1.5, bw - gap), v > 0 ? Math.max(2, bh) : 2);
       // 当前定位手：柱顶小标记 + 底部高亮条
@@ -194,7 +196,8 @@
       var d = arr[idx];
       canvas.title = '第 ' + d.moveNo + ' 手' + (d.coord ? ' (' + d.coord + ')' : '') +
         ' · ' + (mode === 'score' ? '目数损失 ' + (d.scoreLoss != null ? d.scoreLoss.toFixed(1) : '—')
-          : '胜率损失 ' + (d.winLoss != null ? (d.winLoss * 100).toFixed(1) + '%' : '—')) + ' · 点击跳到该手';
+          : '胜率损失 ' + (d.winLoss != null ? (d.winLoss * 100).toFixed(1) + '%' : '—')) +
+        ' · 点击回到该手之前（看 AI 正确着法）';
     };
   }
 

@@ -1219,8 +1219,10 @@
       var base = new Image();
       base.onload = function () { scanBaseImg = base; drawRectOverlay(); };
       base.src = scanResult.rect.dataUrl;
+      var lowN = scanResult.points.filter(function (p) { return p.conf != null && p.conf < 0.45; }).length;
       $('scan-count').textContent = '识别到 ' + scanResult.points.length + ' 枚棋子（背景亮度 ' +
-        scanResult.bg + '）。点预览图交叉点可修正。';
+        scanResult.bg + '）。红/蓝圈＝黑/白子，黄圈＝把握不大请重点核对' + (lowN ? '（黄圈 ' + lowN + ' 处）' : '') +
+        '；点预览图交叉点可修正。';
       $('scan-result').style.display = '';
     } catch (e) { toast('校正失败：' + e.message, 4000); }
   });
@@ -1231,10 +1233,16 @@
     ctx.clearRect(0, 0, rc.width, rc.height);
     ctx.drawImage(scanBaseImg, 0, 0, rc.width, rc.height);
     var g = scanResult.grid;
+    var gx0 = g.mx != null ? g.mx : g.margin, gy0 = g.my != null ? g.my : g.margin;
+    var gcx = g.cx != null ? g.cx : g.cell, gcy = g.cy != null ? g.cy : g.cell;
+    var rr = Math.min(gcx, gcy) * 0.42;
     scanResult.points.forEach(function (p) {
       ctx.beginPath();
-      ctx.arc(g.margin + p.x * g.cell, g.margin + p.y * g.cell, g.cell * 0.42, 0, Math.PI * 2);
-      ctx.lineWidth = 2; ctx.strokeStyle = p.color === 1 ? '#e53935' : '#00acc1'; ctx.stroke();
+      ctx.arc(gx0 + p.x * gcx, gy0 + p.y * gcy, rr, 0, Math.PI * 2);
+      ctx.lineWidth = 2;
+      var lowConf = p.conf != null && p.conf < 0.45;
+      ctx.strokeStyle = lowConf ? '#f5a623' : (p.color === 1 ? '#e53935' : '#00acc1');
+      ctx.stroke();
     });
   }
 
@@ -1244,7 +1252,9 @@
     var u = (e.clientX - rb.left) * this.width / rb.width;
     var v = (e.clientY - rb.top) * this.height / rb.height;
     var g = scanResult.grid;
-    var i = Math.round((u - g.margin) / g.cell), j = Math.round((v - g.margin) / g.cell);
+    var gx0 = g.mx != null ? g.mx : g.margin, gy0 = g.my != null ? g.my : g.margin;
+    var gcx = g.cx != null ? g.cx : g.cell, gcy = g.cy != null ? g.cy : g.cell;
+    var i = Math.round((u - gx0) / gcx), j = Math.round((v - gy0) / gcy);
     if (i < 0 || j < 0 || i >= size || j >= size) return;
     var idx = -1;
     for (var k = 0; k < scanResult.points.length; k++) {

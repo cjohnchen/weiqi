@@ -1,7 +1,7 @@
 /*
  * 棋盘同步（透视校正版）—— 围棋助手
- * 斜拍照片 → 用户点选棋盘四角 → 单应性变换(homography)拉正 → 正视图等距网格采样
- *        → 人工逐点微调 → 落到棋盘。
+ * 斜拍照片 → 用户点选棋盘四角 → 单应性变换(homography)拉正 → 正视图自动对齐网格
+ *        → 逐点 RGB/亮度/饱和度 + 局部背景自适应分类 → 人工逐点微调 → 落到棋盘。
  * 纯 Canvas JS，无外部依赖。核心是四点单应性，真正支持斜拍/透视变形。
  *
  * 对外 window.BoardScan：
@@ -98,43 +98,160 @@
     return 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
   }
 
-  // 在校正后的正视图上按 size×size 等距网格采样交叉点
+  // 暗线响应投影：vertical=true 累计每条 x 列的"比左右更暗"的像素，找竖向网格线
+  function lineProfile(gray, W, H, vertical) {
+    var prof = new Float32Array(vertical ? W : H);
+    for (var y = 2; y < H - 2; y++) {
+      var base = y * W;
+      for (var x = 2; x < W - 2; x++) {
+        var i = base + x, L = gray[i];
+        if (vertical) {
+          var v = Math.min(gray[i - 2], gray[i + 2]) - L;
+          if (v > 0) prof[x] += v;
+        } else {
+          var h = Math.min(gray[i - 2 * W], gray[i + 2 * W]) - L;
+          if (h > 0) prof[y] += h;
+        }
+      }
+    }
+    return prof;
+  }
+
+  // 在投影上搜索网格 (p0, cell)：让 size 条线位置上的暗线响应和最大；检测不到则回退默认
+  function fitAxis(prof, len, size, defP0, defCell) {
+    function scoreOf(p0, cell) {
+      var s = 0;
+      for (var k = 0; k < size; k++) {
+        var idx = Math.round(p0 + k * cell);
+        if (idx <= 0 || idx >= len - 1) continue;
+        var m = prof[idx];
+        if (prof[idx - 1] > m) m = prof[idx - 1];
+        if (prof[idx + 1] > m) m = prof[idx + 1];
+        s += m;
+      }
+      return s;
+    }
+    var best = { p0: defP0, cell: defCell, score: scoreOf(defP0, defCell) };
+    var cellLo = Math.max(8, (len * 0.70) / (size - 1));
+    var cellHi = Math.min(len * 0.98, (len * 1.02) / (size - 1));
+    var p0Hi = Math.min(len * 0.16, len - (size - 1) * cellLo);
+    for (var cell = cellLo; cell <= cellHi + 1e-6; cell += 0.5) {
+      var maxP0 = Math.min(p0Hi, len - 1 - (size - 1) * cell);
+      for (var p0 = 0; p0 <= maxP0; p0 += 1) {
+        var sc = scoreOf(p0, cell);
+        if (sc > best.score) best = { p0: p0, cell: cell, score: sc };
+      }
+    }
+    var defScore = scoreOf(defP0, defCell);
+    if (best.score < defScore * 1.03) return { p0: defP0, cell: defCell, ok: false };
+    return { p0: best.p0, cell: best.cell, ok: true };
+  }
+
+  function median(arr) {
+    if (!arr.length) return 0;
+    var a = arr.slice().sort(function (x, y) { return x - y; });
+    return a[Math.floor(a.length / 2)];
+  }
+
+  // 在校正后的正视图上按 size×size 自动对齐网格并采样交叉点
   function sample(rect, size) {
     var W = rect.width, HH = rect.height;
     var d = rect.getContext('2d').getImageData(0, 0, W, HH).data;
-    var margin = 30, N = Math.min(W, HH);
-    var cell = (N - 2 * margin) / (size - 1);
-    var r = Math.max(4, Math.round(cell * 0.34));
-    var avgs = [], ratios = [];
+    var N = Math.min(W, HH);
+    var defMargin = Math.round(N * 30 / 720);
+    var defCell = (N - 2 * defMargin) / (size - 1);
+
+    // 灰度图 + 网格线自动对齐（用户点的四角有偏差也能找回网格）
+    var gray = new Float32Array(W * HH);
+    for (var i = 0, p = 0; i < W * HH; i++, p += 4) {
+      gray[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+    }
+    var fitX = fitAxis(lineProfile(gray, W, HH, true), W, size, defMargin, defCell);
+    var fitY = fitAxis(lineProfile(gray, W, HH, false), HH, size, defMargin, defCell);
+    var mx = fitX.p0, my = fitY.p0, cx = fitX.cell, cy = fitY.cell;
+
+    var r = Math.max(4, Math.round(Math.min(cx, cy) * 0.40));
+    var nodes = [];
     for (var gy = 0; gy < size; gy++) {
       for (var gx = 0; gx < size; gx++) {
-        var cx = margin + gx * cell, cy = margin + gy * cell;
-        var sum = 0, cnt = 0, bright = 0;
-        for (var dy = -r; dy <= r; dy += 2) {
-          for (var dx = -r; dx <= r; dx += 2) {
+        var px0 = mx + gx * cx, py0 = my + gy * cy;
+        var n = 0, sr = 0, sg = 0, sb = 0, sL = 0;
+        for (var dy = -r; dy <= r; dy += 1) {
+          for (var dx = -r; dx <= r; dx += 1) {
             if (dx * dx + dy * dy > r * r) continue;
-            var px = cx + dx, py = cy + dy;
-            if (px < 0 || py < 0 || px >= W || py >= HH) continue;
-            var L = lumAt(d, W, px, py);
-            sum += L; cnt++;
-            if (L > 205) bright++;
+            var x = Math.round(px0 + dx), y = Math.round(py0 + dy);
+            if (x < 0 || y < 0 || x >= W || y >= HH) continue;
+            var pp = (y * W + x) * 4;
+            var R = d[pp], G = d[pp + 1], B = d[pp + 2];
+            var L = 0.299 * R + 0.587 * G + 0.114 * B;
+            sr += R; sg += G; sb += B; sL += L; n++;
           }
         }
-        avgs.push(cnt ? sum / cnt : 128);
-        ratios.push(cnt ? bright / cnt : 0);
+        if (!n) { nodes.push(null); continue; }
+        var mr = sr / n, mg = sg / n, mb = sb / n;
+        var maxc = Math.max(mr, mg, mb), minc = Math.min(mr, mg, mb);
+        nodes.push({
+          r: mr, g: mg, b: mb, L: sL / n,
+          sat: maxc > 0 ? (maxc - minc) / maxc : 0,
+          warm: mr - mb,
+          x: gx, y: gy
+        });
       }
     }
-    // 多数交叉点为空 → 中位数即棋盘背景亮度（自适应光照）
-    var sorted = avgs.slice().sort(function (a, b) { return a - b; });
-    var bg = sorted[Math.floor(sorted.length / 2)];
-    var pts = [];
-    for (var i = 0; i < avgs.length; i++) {
-      var a = avgs[i], ratio = ratios[i], color = 0, conf = 0;
-      if (a < bg - 38) { color = 1; conf = Math.min(1, (bg - a) / 55); }       // 黑子
-      else if (a > bg + 10 && ratio > 0.45) { color = 2; conf = Math.min(1, (a - bg) / 45); } // 白子
-      if (color) pts.push({ x: i % size, y: (i / size) | 0, color: color, conf: Number(conf.toFixed(2)) });
+
+    // 背景（木色）基准：暖色度最高的前六成（空点主导）取中位色
+    var valid = nodes.filter(function (nd) { return !!nd; });
+    var byWarm = valid.slice().sort(function (a, b) { return b.warm - a.warm; });
+    var bgSet = byWarm.slice(0, Math.max(1, Math.round(byWarm.length * 0.62)));
+    var bg = {
+      L: median(bgSet.map(function (q) { return q.L; })),
+      sat: median(bgSet.map(function (q) { return q.sat; }))
+    };
+
+    function classify(nd, ref) {
+      var L = nd.L, sat = nd.sat;
+      if (L < ref.L * 0.66 || L < ref.L - 46) return 1;   // 黑子：比木色暗很多
+      if ((L > ref.L + 12 && sat < ref.sat * 0.66) || L > ref.L + 58) return 2; // 白子：亮且偏中性
+      return 0;
     }
-    return { points: pts, bg: Math.round(bg), grid: { margin: margin, cell: cell, N: N } };
+
+    // 第一遍：全局背景分类，用来找"空点"
+    nodes.forEach(function (nd) { if (nd) nd.c1 = classify(nd, bg); });
+
+    // 局部背景：用周围空点的平均色，缓解光照一边亮一边暗
+    var RAD = 2;
+    function localRef(gx, gy) {
+      var sumL = 0, sumS = 0, cnt = 0;
+      for (var dy = -RAD; dy <= RAD; dy++) {
+        for (var dx = -RAD; dx <= RAD; dx++) {
+          var xx = gx + dx, yy = gy + dy;
+          if (xx < 0 || yy < 0 || xx >= size || yy >= size) continue;
+          var nd = nodes[yy * size + xx];
+          if (!nd || nd.c1 !== 0) continue;
+          sumL += nd.L; sumS += nd.sat; cnt++;
+        }
+      }
+      if (cnt < 2) return bg;
+      return { L: sumL / cnt, sat: sumS / cnt };
+    }
+
+    var pts = [];
+    nodes.forEach(function (nd) {
+      if (!nd) return;
+      var ref = localRef(nd.x, nd.y);
+      var color = classify(nd, ref);
+      if (!color) return;
+      var conf;
+      if (color === 1) conf = (ref.L - nd.L) / Math.max(20, ref.L * 0.35);
+      else conf = (nd.L - ref.L) / 55;
+      conf = Math.max(0.15, Math.min(1, Number(conf.toFixed(2))));
+      pts.push({ x: nd.x, y: nd.y, color: color, conf: conf });
+    });
+
+    return {
+      points: pts, bg: Math.round(bg.L),
+      grid: { margin: (mx + my) / 2, cell: (cx + cy) / 2, N: N, mx: mx, my: my, cx: cx, cy: cy }
+    };
   }
 
   // corners 顺序：左上、右上、右下、左下（源图坐标）

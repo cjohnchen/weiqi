@@ -247,16 +247,52 @@
       var nm = allMoves[viewIdx];
       if (nm && nm.x >= 0 && nm.y >= 0 && nm.x < n && nm.y < n) {
         var gx = pad + nm.x * step, gy = pad + nm.y * step;
-        // 三角置于落点上方，尖端朝下指向落点；底边高于候选序号圆，避免遮挡中文数字
-        var tw = R * 0.62, top = gy - R * 1.65, tip = gy - R * 0.78;
-        ctx.save();
-        ctx.lineJoin = 'round';
-        ctx.beginPath();
-        ctx.moveTo(gx - tw, top); ctx.lineTo(gx + tw, top); ctx.lineTo(gx, tip);
-        ctx.closePath();
-        ctx.fillStyle = '#f5a623'; ctx.fill();
-        ctx.lineWidth = Math.max(1.6, W / 280); ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke();
-        ctx.restore();
+        // 是否与 AI 候选点（棋盘上显示的一~五）重合
+        var inCand = false;
+        var cn = Math.min(showHints.length, 5);
+        for (var ci = 0; ci < cn; ci++) {
+          var h0 = showHints[ci];
+          if (h0 && h0.x === nm.x && h0.y === nm.y) { inCand = true; break; }
+        }
+        if (inCand) {
+          // 与候选重合：保持原来的金色三角（落点上方，尖端朝下指向落点）
+          var tw = R * 0.62, top = gy - R * 1.65, tip = gy - R * 0.78;
+          ctx.save();
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(gx - tw, top); ctx.lineTo(gx + tw, top); ctx.lineTo(gx, tip);
+          ctx.closePath();
+          ctx.fillStyle = '#f5a623'; ctx.fill();
+          ctx.lineWidth = Math.max(1.6, W / 280); ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke();
+          ctx.restore();
+        } else {
+          // 不在候选内：直接在该处画一枚棋子（实战下一手，黑/白按该手颜色），内部加一个金色三角
+          var sgrad = ctx.createRadialGradient(gx - R * .32, gy - R * .36, R * .06, gx + R * .07, gy + R * .09, R * 1.06);
+          if (nm.color === 1) {
+            sgrad.addColorStop(0, '#73777b'); sgrad.addColorStop(.26, '#32363a');
+            sgrad.addColorStop(.70, '#121517'); sgrad.addColorStop(1, '#050607');
+          } else {
+            sgrad.addColorStop(0, '#ffffff'); sgrad.addColorStop(.34, '#f7f4ec');
+            sgrad.addColorStop(.74, '#dfd9ca'); sgrad.addColorStop(1, '#b6ae9c');
+          }
+          ctx.save();
+          ctx.beginPath(); ctx.arc(gx, gy, R * 0.96, 0, 7);
+          ctx.fillStyle = sgrad; ctx.fill();
+          ctx.lineWidth = Math.max(1, R * 0.055);
+          ctx.strokeStyle = nm.color === 1 ? 'rgba(0,0,0,.5)' : 'rgba(96,84,62,.45)';
+          ctx.stroke();
+          // 内部三角（尖端朝上）
+          var tt = R * 0.40;
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(gx, gy - tt);
+          ctx.lineTo(gx + tt * 0.95, gy + tt * 0.72);
+          ctx.lineTo(gx - tt * 0.95, gy + tt * 0.72);
+          ctx.closePath();
+          ctx.fillStyle = '#f5a623'; ctx.fill();
+          ctx.lineWidth = Math.max(1.2, W / 320); ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke();
+          ctx.restore();
+        }
       }
     }
   }
@@ -873,30 +909,30 @@
         : (item.winLoss != null ? (item.winLoss * 100).toFixed(1) + ' 点' : '—');
       toast('已回到第 ' + moveNo + ' 手之前（该手' + (item.coord ? ' ' + item.coord + ' ' : '') + '损失 ' + txt + '），AI 正分析正确着法', 2800);
     };
-    var maxMove = 0;
-    lossData.forEach(function (d) { if (d.moveNo > maxMove) maxMove = d.moveNo; });
-    var SEG = 100;
+    // 只取失误手（按手数排序），每 10 根柱一张图（柱宽 ≈ 30px 好点按）
+    var blunders = lossData.filter(function (d) {
+      return (d.winLoss != null && d.winLoss >= 0.10) || (d.scoreLoss != null && d.scoreLoss >= 3);
+    }).sort(function (a, b) { return a.moveNo - b.moveNo; });
     wrap.innerHTML = '';
-    var multi = maxMove > SEG;
-    for (var from = 1; from <= maxMove; from += SEG) {
-      var to = from + SEG - 1;
-      var seg = lossData.filter(function (d) { return d.moveNo >= from && d.moveNo <= to; });
-      if (!seg.length) continue;
-      // 本段没有失误就不画（只画有失误的 100 手段）
-      var hasBlunder = seg.some(function (d) {
-        return (d.winLoss != null && d.winLoss >= 0.10) || (d.scoreLoss != null && d.scoreLoss >= 3);
-      });
-      if (!hasBlunder) continue;
+    if (!blunders.length) {
+      var cv0 = document.createElement('canvas'); cv0.className = 'loss-chart';
+      wrap.appendChild(cv0);
+      Viz.lossChart(cv0, blunders, lossMode, cur, onPick);
+      return;
+    }
+    var PER = 10, totalB = blunders.length, multi = totalB > PER;
+    for (var i0 = 0; i0 < totalB; i0 += PER) {
+      var chunk = blunders.slice(i0, i0 + PER);
       if (multi) {
         var t = document.createElement('div'); t.className = 'loss-seg-title';
-        t.textContent = '第 ' + from + '–' + Math.min(to, maxMove) + ' 手';
+        t.textContent = '失误 ' + (i0 + 1) + '–' + (i0 + chunk.length) +
+          '（第 ' + chunk[0].moveNo + '–' + chunk[chunk.length - 1].moveNo + ' 手）';
         wrap.appendChild(t);
       }
       var cv = document.createElement('canvas'); cv.className = 'loss-chart';
-      var segMax = Math.min(to, maxMove);
-      cv.title = '第 ' + from + '–' + segMax + ' 手失误：点柱回到该手之前';
+      cv.title = '点柱回到该手之前（看 AI 正确着法）';
       wrap.appendChild(cv);
-      Viz.lossChart(cv, seg, lossMode, cur, onPick);
+      Viz.lossChart(cv, chunk, lossMode, cur, onPick);
     }
   }
   function setLossMode(m) {

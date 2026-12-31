@@ -52,8 +52,8 @@
         </div>
         <label class="chk auto-review-chk"><input id="chk-autoreview" type="checkbox" checked> 复盘翻手自动显示提示（关掉则需手动点「局面提示」）</label>
         <div class="truenext-row">
-          <button id="btn-truenext" class="nav-btn truenext" aria-pressed="false" title="开关金色三角：标出棋谱里真正的下一手，与 AI 候选点现场对比（仅复盘中间手显示）">△ 真实下一手</button>
-          <span class="tip">金色三角指向实战下一手，可和 AI 的 一~五 候选圈对比</span>
+          <button id="btn-truenext" class="nav-btn truenext" aria-pressed="false" title="开关实战下一手提示：与 AI 候选重合时显示金色三角；不在候选内时直接画棋子+内部三角">△ 真实下一手</button>
+          <span class="tip">实战下一手：与 AI 候选（一~五）重合用金色三角；不在候选内则直接画棋子+内部三角</span>
         </div>
       </section>
 
@@ -141,7 +141,7 @@
               </div>
               <div id="eagle-body" style="display:none">
                 <div id="loss-charts" class="loss-charts"></div>
-                <p class="tip" style="margin:4px 0 0">只画失误手（胜率掉 ≥10 点 或 目数掉 ≥3 目），<b>每 100 手一张图</b>（柱子更宽好点）：<b>点任一柱回到该手之前</b>，让 AI 给出正确着法对比研究；黄/橙/红＝轻/中/重，蓝点＝当前定位手，柱下数字＝手数。</p>
+                <p class="tip" style="margin:4px 0 0">只画失误手（胜率掉 ≥10 点 或 目数掉 ≥3 目），<b>每张图最多 10 根柱</b>（柱子更宽好点）：<b>点任一柱回到该手之前</b>，让 AI 给出正确着法对比研究；黄/橙/红＝轻/中/重，蓝点＝当前定位手，柱下数字＝手数。</p>
                 <div class="curve-title" style="margin-top:8px">失误手排行（点一项或棋盘圈回到该手之前，看正确着法）</div>
                 <div id="badmove-list" class="badmove-list"></div>
               </div>
@@ -201,7 +201,7 @@
         <div class="tab-page" id="tab-settings">
           <div class="group">
             <div class="setting-title">关于</div>
-            <p class="tip">围棋助手 v1.23 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
+            <p class="tip">围棋助手 v1.24 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
           </div>
           <div class="group">
             <div class="setting-title">算力来源</div>

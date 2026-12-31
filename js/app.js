@@ -32,6 +32,7 @@
   var gameSetup = [];
   var badMoves = [];   // 复盘问题手 [{x,y,loss,moveNo,color}]
   var showTrueNext = false; // 是否显示「真正的下一手」金色三角（与 AI 候选对比）
+  var playerNames = { black: '', white: '' }; // 当前棋谱的黑白棋手名（有则显示在棋盘上方黑白处）
   var lossData = [];        // 超级鹰眼逐手损失 [{moveNo,winLoss,scoreLoss,coord,color}]
   var lossMode = 'win';     // 柱状图模式：win=胜率损失 / score=目数损失
   var liveSyncedOnce = false; // 弈客直播首次同步后才切到棋盘页，后续新手不打断当前页
@@ -331,6 +332,9 @@
     $('move-info').textContent = '第 ' + shown + ' 手' + (viewIdx >= 0 ? ' / ' + allMoves.length : '');
     $('cap-black').textContent = '提 ' + vb.captures[1];
     $('cap-white').textContent = '提 ' + vb.captures[2];
+    var nb = $('name-black'), nw = $('name-white');
+    if (nb) { nb.textContent = playerNames.black || ''; nb.style.display = playerNames.black ? '' : 'none'; }
+    if (nw) { nw.textContent = playerNames.white || ''; nw.style.display = playerNames.white ? '' : 'none'; }
     $('p-black').classList.toggle('active', turn === 1);
     $('p-white').classList.toggle('active', turn === 2);
     $('chk-playwhite').disabled = engine.moves.length > 0;
@@ -387,7 +391,7 @@
     size = sz || parseInt($('sel-size').value, 10) || 19;
     komi = km != null ? km : parseFloat($('inp-komi').value) || 7.5;
     engine = new GoBoard.Engine(size);
-    allMoves = []; viewIdx = -1; gameSetup = []; badMoves = []; lossData = [];
+    allMoves = []; viewIdx = -1; gameSetup = []; badMoves = []; lossData = []; playerNames = { black: '', white: '' };
     if ($('chk-playwhite').checked) {
       // AI 执黑，先落一子
       aiMove(true);
@@ -405,14 +409,14 @@
     if (!currentKifuId) currentKifuId = Ku.nextId();
     var game = {
       size: size, komi: komi, rules: 'Chinese', result: '',
-      black: '我', white: 'AI',
+      black: playerNames.black || '我', white: playerNames.white || 'AI',
       moves: engine.moves.map(function (m) { return { x: m.x, y: m.y, color: m.color }; }),
       setup: [], comments: {}
     };
     var existing = Ku.get(currentKifuId);
     var kifu = {
       id: currentKifuId, name: existing ? existing.name : ('对局 ' + new Date().toLocaleString('zh-CN', { hour12: false })),
-      size: size, komi: komi, rules: 'Chinese', result: '', black: '我', white: 'AI',
+      size: size, komi: komi, rules: 'Chinese', result: '', black: playerNames.black || '我', white: playerNames.white || 'AI',
       moves: game.moves, setup: [], comments: {}, sgf: SGF.stringify(game)
     };
     Ku.save(kifu);
@@ -431,6 +435,7 @@
     allMoves = (k.moves || []).map(function (m) { return { x: m.x, y: m.y, color: m.color, pass: m.x < 0 || m.y < 0 }; });
     gameSetup = (k.setup || []).slice();
     viewIdx = allMoves.length; // 浏览模式，先看终局，可往前拖
+    playerNames = { black: k.black || '', white: k.white || '' }; // 有棋手名就显示在棋盘上方黑白处
     badMoves = []; lossData = [];
     showHints = []; lastAnalysis = null; clearVariation();
     $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
@@ -865,6 +870,7 @@
     allMoves = (game.moves || []).map(function (m) { return { x: m.x, y: m.y, color: m.color, pass: m.x < 0 || m.y < 0 }; });
     gameSetup = (game.setup || []).slice();
     viewIdx = allMoves.length;
+    playerNames = { black: game.black || '', white: game.white || '' };
     badMoves = []; lossData = []; showHints = []; lastAnalysis = null; clearVariation();
     $('chart').innerHTML = ''; $('cand-list').innerHTML = ''; $('badmove-list').innerHTML = '';
     renderLossChart(); $('curve-wrap').style.display = 'none';
@@ -1163,8 +1169,9 @@
     });
   }
 
-  bind('btn-scan', function () { $('file-scan').click(); });
-  $('file-scan').addEventListener('change', function () {
+  bind('btn-scan', function () { $('file-scan').click(); });        // 调相机拍照
+  bind('btn-scan-album', function () { $('file-album').click(); }); // 从相册/文件选图
+  function onScanFileChange() {
     var f = this.files && this.files[0]; if (!f) return;
     var input = this, url = URL.createObjectURL(f), img = new Image();
     img.onload = function () {
@@ -1182,7 +1189,9 @@
     };
     img.onerror = function () { toast('图片读取失败'); URL.revokeObjectURL(url); input.value = ''; };
     img.src = url;
-  });
+  }
+  $('file-scan').addEventListener('change', onScanFileChange);
+  $('file-album').addEventListener('change', onScanFileChange);
 
   $('scan-canvas').addEventListener('click', function (e) {
     if (scanCorners.length >= 4 || $('scan-result').style.display !== 'none') return;

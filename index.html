@@ -23,8 +23,8 @@
     <main class="main">
       <section class="board-area">
         <div class="players">
-          <div class="player" id="p-black"><span class="stone-dot black"></span><b>黑</b><span id="cap-black" class="cap">提 0</span></div>
-          <div class="player" id="p-white"><span class="stone-dot white"></span><b>白</b><span id="cap-white" class="cap">提 0</span></div>
+          <div class="player" id="p-black"><span class="stone-dot black"></span><b>黑</b><span id="name-black" class="pname" style="display:none"></span><span id="cap-black" class="cap">提 0</span></div>
+          <div class="player" id="p-white"><span class="stone-dot white"></span><b>白</b><span id="name-white" class="pname" style="display:none"></span><span id="cap-white" class="cap">提 0</span></div>
         </div>
         <div class="canvas-wrap">
           <canvas id="board"></canvas>
@@ -182,13 +182,15 @@
           <div class="group">
             <div class="setting-title">棋盘同步（斜拍校正）</div>
             <div class="btn-grid2">
-              <button id="btn-scan" class="btn">拍照 / 选图识别</button>
+              <button id="btn-scan" class="btn accent">拍照识别</button>
+              <button id="btn-scan-album" class="btn">从相册选图</button>
               <button id="btn-scan-demo" class="btn">示例演示</button>
             </div>
-            <p class="tip">点按钮会打开系统图片选择器（可拍照后选、或从相册/文件选）→ 依次点棋盘四角 → 自动透视拉正 → 按交叉点采样黑白 → 逐点微调 → 落到棋盘。斜拍也能用；光照/反光仍会影响识别，务必逐子核对。</p>
+            <p class="tip">「拍照识别」直接调用相机拍照；「从相册选图」从相册/文件选图 → 依次点棋盘四角 → 自动透视拉正 → 按交叉点采样黑白 → 逐点微调 → 落到棋盘。斜拍也能用；光照/反光仍会影响识别，务必逐子核对。</p>
           </div>
           <input id="file-sgf" type="file" accept=".sgf,.txt" style="display:none">
           <input id="file-scan" type="file" accept="image/*" capture="environment" style="display:none">
+          <input id="file-album" type="file" accept="image/*" style="display:none">
           <div class="group">
             <div class="list-head">我的棋谱 <button id="btn-seed" class="link">载入示例</button></div>
             <div id="kifu-list" class="kifu-list"></div>
@@ -199,7 +201,7 @@
         <div class="tab-page" id="tab-settings">
           <div class="group">
             <div class="setting-title">关于</div>
-            <p class="tip">围棋助手 v1.13 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
+            <p class="tip">围棋助手 v1.14 · AI 对弈与棋谱复盘（智子云 / 自建算力）</p>
           </div>
           <div class="group">
             <div class="setting-title">算力来源</div>

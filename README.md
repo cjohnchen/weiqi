@@ -43,7 +43,7 @@
 
 ## 安装
 
-已签名的安装包见 [Releases](https://github.com/cjohnchen/weiqi/releases)（`weiqi-assistant-1.8.apk`）。装过旧版直接覆盖（签名相同）；若提示签名冲突先卸载。权限仅联网、摄像头（拍照同步用）、网络状态，无通讯录/存储/广告 SDK。
+已签名的安装包见 [Releases](https://github.com/cjohnchen/weiqi/releases)（`weiqi-assistant-v1.14.apk`）。装过旧版直接覆盖（签名相同）；若提示签名冲突先卸载。权限仅联网、网络状态（拍照由系统相机完成，应用不申请相机权限），无通讯录/存储/广告 SDK。
 
 ## 已知边界
 
